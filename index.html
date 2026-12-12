@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trend Radar</title>
+<meta name="description" content="Trend Radar: a personal, educational dashboard for spotting trends and signals in US stocks.">
+<meta name="color-scheme" content="dark light">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('tr-theme')==='light'?'light':'dark'}catch(e){}</script>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<a class="skip-link" href="#app">Skip to content</a>
+<header class="site-header">
+  <div class="header-inner">
+    <a class="brand" href="#/" aria-label="Trend Radar, home">
+      <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-opacity=".35" stroke-width="1.5"/><circle cx="16" cy="16" r="7.5" fill="none" stroke="currentColor" stroke-opacity=".35" stroke-width="1.5"/><path d="M5 22 L12 15 L17 19 L27 8" fill="none" stroke="var(--accent)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="27" cy="8" r="2.6" fill="var(--accent)"/></svg>
+      <span>Trend Radar</span>
+    </a>
+    <button class="nav-toggle" id="nav-toggle" aria-expanded="false" aria-controls="site-nav" aria-label="Menu">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    </button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <a href="#/" data-route="">Overview</a>
+      <a href="#/scanner" data-route="scanner">Scanner</a>
+      <a href="#/signals" data-route="signals">Signal check</a>
+      <a href="#/learn" data-route="learn">Learn</a>
+      <a href="#/settings" data-route="settings">Settings</a>
+    </nav>
+    <div class="search" id="search">
+      <label class="sr-only" for="search-input">Search for a stock by symbol or name</label>
+      <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16.5 16.5 21 21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      <input id="search-input" type="search" placeholder="Search symbol or company" autocomplete="off" spellcheck="false"
+             role="combobox" aria-expanded="false" aria-controls="search-list" aria-autocomplete="list">
+      <ul id="search-list" class="search-list" role="listbox" hidden></ul>
+    </div>
+  </div>
+</header>
+<div id="banner" class="banner" role="status" hidden></div>
+<main id="app" tabindex="-1">
+  <div class="page"><div class="skeleton sk-title"></div><div class="grid cols-4"><div class="skeleton sk-card"></div><div class="skeleton sk-card"></div><div class="skeleton sk-card"></div><div class="skeleton sk-card"></div></div><div class="skeleton sk-block"></div></div>
+</main>
+<footer class="site-footer">
+  <div class="footer-inner">
+    <p><span id="foot-data">Data: end-of-day (Yahoo Finance)</span> <span class="sep">·</span> <a href="#/settings" id="foot-live" class="live-status" data-status="off"><span class="dot" aria-hidden="true"></span><span id="foot-live-text">Live data: off</span></a></p>
+    <p><strong>Educational tool, not financial advice.</strong> Past patterns do not guarantee future results. <a href="#/learn">Learn the basics</a></p>
+    <p class="muted">Charts by <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView Lightweight Charts™</a> (Copyright © 2025 TradingView, Inc., Apache-2.0 <a href="vendor/LICENSE">license</a>).</p>
+  </div>
+</footer>
+<noscript><p style="padding:2rem">Trend Radar needs JavaScript to load and chart the data.</p></noscript>
+<script src="vendor/lightweight-charts.standalone.production.js" defer></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

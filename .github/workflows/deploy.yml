@@ -1,0 +1,86 @@
+name: Build data and deploy to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    # After the US market close (16:00 New York) on weekdays, in both EDT (20:00 UTC) and EST (21:00 UTC).
+    - cron: "30 21 * * 1-5"
+    - cron: "45 23 * * 1-5"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pipeline/requirements.txt
+
+      - name: Install pipeline dependencies
+        run: pip install -r pipeline/requirements.txt
+
+      - name: Run pipeline tests
+        run: python -m pytest pipeline/tests -q
+
+      - name: Build data (S&P 500 + ETFs)
+        # data/ is not committed: it is generated here on every run.
+        # A non-zero exit (no SPY, or more than 10 % of symbols failed) stops the deploy.
+        run: python -m pipeline.build --out data
+
+      - name: Sanity check the data
+        run: python -m pipeline.check_data data --min-universe 450
+
+      - name: Assemble the static site
+        run: |
+          test -f index.html || { echo "index.html is missing: refusing to deploy"; exit 1; }
+          mkdir -p _site
+          rsync -a ./ _site/ \
+            --exclude '/_site/' \
+            --exclude '/.git/' \
+            --exclude '/.github/' \
+            --exclude '/.gitignore' \
+            --exclude '/.venv/' \
+            --exclude '/pipeline/' \
+            --exclude '/docs/' \
+            --exclude '/node_modules/' \
+            --exclude '__pycache__/' \
+            --exclude '.pytest_cache/'
+          touch _site/.nojekyll
+          test -s _site/data/meta.json
+          echo "Site size:" && du -sh _site && ls _site
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
