@@ -86,6 +86,12 @@ const PAGES = [
       return /#\\/stock\\//.test(location.hash) ? '' : 'Enter did not open a stock page: ' + location.hash; })()` },
 ];
 
+// Extra page checks owned by feature files: tests/smoke-<name>.mjs export default (q, sample) => [pages].
+for (const f of ['companion', 'glossary']) {
+  const file = join(root, 'tests', `smoke-${f}.mjs`);
+  if (existsSync(file)) PAGES.push(...(await import(new URL(`file:///${file.replace(/\\/g, '/')}`).href)).default(q, sample));
+}
+
 // Optional real-key checks: set TR_FINNHUB_KEY in the environment (never put the key in a file).
 const goodKey = process.env.TR_FINNHUB_KEY;
 if (goodKey && /^[A-Za-z0-9]+$/.test(goodKey)) {

@@ -56,3 +56,4 @@ export function loadCore() {
 export const loadMarket = () => load('market.json');
 export const loadSignalStats = () => load('signal-stats.json');
 export const loadStock = (symbol) => load(`stocks/${symbol}.json`);
+export const loadCompanion = () => load('companion.json');

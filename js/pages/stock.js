@@ -6,6 +6,7 @@ import { SIGNALS, signalMeta, chipHtml, HORIZONS, stockVerdict } from '../signal
 import { trendBadge, newsHtml } from './overview.js';
 import { inWatchlist, toggleWatch, onStoreChange } from '../store.js';
 import * as live from '../live.js';
+import { term } from '../terms.js';
 
 const RANGES = [['3M', 63], ['6M', 126], ['1Y', 252], ['3Y', 756], ['5Y', 1260], ['All', 0]];
 const MAJOR = ['golden_cross', 'death_cross', 'cross_above_200', 'cross_below_200'];
@@ -20,11 +21,11 @@ function describe(sym, a, row) {
   const items = [];
   const add = (tone, html) => items.push(`<li class="${tone}"><span class="bullet" aria-hidden="true">${tone === 'pos' ? '▲' : tone === 'neg' ? '▼' : '•'}</span><span>${html}</span></li>`);
   const trend = isNum(s50) && isNum(s200) ? (c > s50 && s50 > s200 ? 'up' : c < s50 && s50 < s200 ? 'down' : 'mixed') : null;
-  if (trend === 'up') add('pos', `<b>Uptrend.</b> The price ($${fmtPrice(c)}) is above its 50-day average ($${fmtPrice(s50)}), which is above its 200-day average ($${fmtPrice(s200)}). Both the short and the long term point up.`);
-  else if (trend === 'down') add('neg', `<b>Downtrend.</b> The price ($${fmtPrice(c)}) is below its 50-day average ($${fmtPrice(s50)}), which is below its 200-day average ($${fmtPrice(s200)}). Both the short and the long term point down.`);
+  if (trend === 'up') add('pos', `<b>${term('uptrend', 'Uptrend')}.</b> The price ($${fmtPrice(c)}) is above its ${term('50-day-average', '50-day average')} ($${fmtPrice(s50)}), which is above its ${term('200-day-average', '200-day average')} ($${fmtPrice(s200)}). Both the short and the long term point up.`);
+  else if (trend === 'down') add('neg', `<b>${term('downtrend', 'Downtrend')}.</b> The price ($${fmtPrice(c)}) is below its ${term('50-day-average', '50-day average')} ($${fmtPrice(s50)}), which is below its ${term('200-day-average', '200-day average')} ($${fmtPrice(s200)}). Both the short and the long term point down.`);
   else if (trend === 'mixed') {
     const longUp = c > s200;
-    add('neu', `<b>Mixed trend.</b> The price ($${fmtPrice(c)}) is ${c > s50 ? 'above' : 'below'} its 50-day average ($${fmtPrice(s50)}) and ${longUp ? 'above' : 'below'} its 200-day average ($${fmtPrice(s200)}). ${longUp ? 'The long-term picture is still positive, but the short-term picture is not lined up with it.' : 'The long-term picture is negative; any recent strength has not yet repaired it.'}`);
+    add('neu', `<b>${term('mixed-trend', 'Mixed trend')}.</b> The price ($${fmtPrice(c)}) is ${c > s50 ? 'above' : 'below'} its ${term('50-day-average', '50-day average')} ($${fmtPrice(s50)}) and ${longUp ? 'above' : 'below'} its ${term('200-day-average', '200-day average')} ($${fmtPrice(s200)}). ${longUp ? 'The long-term picture is still positive, but the short-term picture is not lined up with it.' : 'The long-term picture is negative; any recent strength has not yet repaired it.'}`);
   } else add('neu', '<b>Not enough history</b> to judge the long-term trend yet (needs 200 trading days).');
   if (isNum(s50)) {
     const d50 = (c / s50 - 1) * 100;
@@ -33,22 +34,22 @@ function describe(sym, a, row) {
     else if (isNum(s200)) add('neu', `Distance from its averages: ${fmtPct(d50, 1)} vs the 50-day and ${fmtPct((c / s200 - 1) * 100, 1)} vs the 200-day. Nothing extreme.`);
   }
   if (isNum(r)) {
-    if (r >= 70) add('neu', `<b>RSI is ${r.toFixed(0)} (overbought).</b> The stock has risen quickly. In strong uptrends this is common, but the odds of a short pause are higher.`);
-    else if (r <= 30) add('neu', `<b>RSI is ${r.toFixed(0)} (oversold).</b> The stock has fallen quickly. A bounce is possible, but in a downtrend oversold can stay oversold.`);
-    else add('neu', `RSI is ${r.toFixed(0)}: ${r >= 55 ? 'healthy momentum, not overheated' : r <= 45 ? 'soft momentum, not yet oversold' : 'neutral'}.`);
+    if (r >= 70) add('neu', `<b>${term('rsi', 'RSI')} is ${r.toFixed(0)} (${term('overbought')}).</b> The stock has risen quickly. In strong uptrends this is common, but the odds of a short pause are higher.`);
+    else if (r <= 30) add('neu', `<b>${term('rsi', 'RSI')} is ${r.toFixed(0)} (${term('oversold')}).</b> The stock has fallen quickly. A bounce is possible, but in a downtrend oversold can stay oversold.`);
+    else add('neu', `${term('rsi', 'RSI')} is ${r.toFixed(0)}: ${r >= 55 ? 'healthy momentum, not overheated' : r <= 45 ? 'soft momentum, not yet oversold' : 'neutral'}.`);
   }
   if (a.c.length > 252) {
     let hi = -Infinity; for (let i = L - 252; i < L; i++) hi = Math.max(hi, a.c[i]);
     const d = (c / hi - 1) * 100;
-    if (d >= 0) add('pos', 'It just closed at a <b>new 1-year high</b>. Strong stocks tend to stay strong, though chasing a spike is risky.');
-    else if (d > -5) add('pos', `It is only ${Math.abs(d).toFixed(1)}% below its 1-year high.`);
-    else if (d < -30) add('neg', `It is ${Math.abs(d).toFixed(0)}% below its 1-year high: a deep decline.`);
-    else add('neu', `It is ${Math.abs(d).toFixed(0)}% below its 1-year high.`);
+    if (d >= 0) add('pos', `It just closed at a <b>new ${term('52-week-high', '1-year high')}</b>. Strong stocks tend to stay strong, though chasing a spike is risky.`);
+    else if (d > -5) add('pos', `It is only ${Math.abs(d).toFixed(1)}% below its ${term('52-week-high', '1-year high')}.`);
+    else if (d < -30) add('neg', `It is ${Math.abs(d).toFixed(0)}% below its ${term('52-week-high', '1-year high')}: a deep decline.`);
+    else add('neu', `It is ${Math.abs(d).toFixed(0)}% below its ${term('52-week-high', '1-year high')}.`);
   }
-  if (row && isNum(row.score)) add(row.score >= 70 ? 'pos' : row.score <= 30 ? 'neg' : 'neu', `Momentum score <b>${row.score}/100</b>: over the past 3–12 months it did better than about ${row.score}% of S&amp;P 500 stocks.`);
-  if (row && isNum(row.rs3m) && sym !== 'SPY') add(row.rs3m > 1 ? 'pos' : row.rs3m < -1 ? 'neg' : 'neu', `Over the last 3 months it ${row.rs3m >= 0 ? 'beat' : 'lagged'} the S&amp;P 500 by ${Math.abs(row.rs3m).toFixed(1)} percentage points.`);
+  if (row && isNum(row.score)) add(row.score >= 70 ? 'pos' : row.score <= 30 ? 'neg' : 'neu', `${term('momentum-score', 'Momentum score')} <b>${row.score}/100</b>: over the past 3–12 months it did better than about ${row.score}% of S&amp;P 500 stocks.`);
+  if (row && isNum(row.rs3m) && sym !== 'SPY') add(row.rs3m > 1 ? 'pos' : row.rs3m < -1 ? 'neg' : 'neu', `Over the last 3 months it ${row.rs3m >= 0 ? 'beat' : 'lagged'} the S&amp;P 500 by ${Math.abs(row.rs3m).toFixed(1)} percentage points (${term('relative-strength')}).`);
   const recent = a.events.filter((e) => a.idx.has(e.d) && L - a.idx.get(e.d) <= 10).reverse();
-  if (recent.length) add('neu', `Signals in the last two weeks: ${recent.slice(0, 6).map((e) => `${chipHtml(e.s, null, { link: false })} <span class="muted small">${esc(fmtDate(e.d))}</span>`).join(' ')}`);
+  if (recent.length) add('neu', `${term('signal', 'Signals')} in the last two weeks: ${recent.slice(0, 6).map((e) => `${chipHtml(e.s, null, { link: false })} <span class="muted small">${esc(fmtDate(e.d))}</span>`).join(' ')}`);
   else add('neu', 'No signals fired in the last two weeks.');
   return `<ul class="says">${items.join('')}</ul><p class="muted small">This box describes the past and the present in plain words. It is not a forecast and not advice to buy or sell.</p>`;
 }
@@ -75,7 +76,7 @@ function statsSection(sym, data) {
           return `<tr><th scope="row">${label}</th><td class="r num">${x.n ? pctHtml(x.avg, 1) : '–'}</td><td class="r num">${x.n && isNum(x.win) ? x.win.toFixed(0) + '%' : '–'}</td><td class="r num muted">${fmtPct(b.avg, 1)}</td><td class="r num muted">${isNum(b.win) ? b.win.toFixed(0) + '%' : '–'}</td><td class="r num">${x.n && isNum(x.xs) ? fmtPct(x.xs, 1) : '–'}</td><td class="r num">${x.n ?? 0}</td></tr>`; }).join('')
       }</tbody></table></div></details></article>`;
   }).join('');
-  return `<p class="baseline-line"><b>Baseline, buying ${esc(sym)} on any random day:</b> ${baseRow}</p><p class="muted small">A signal is only interesting if it clearly beats this baseline, and only if it happened often enough to mean something.</p><div class="sig-cards">${cards}</div>`;
+  return `<p class="baseline-line"><b>${term('baseline', 'Baseline')}, buying ${esc(sym)} on any random day:</b> ${baseRow}</p><p class="muted small">A signal is only interesting if it clearly beats this baseline, and only if it happened often enough to mean something.</p><p class="muted small term-key"><span>In the tables:</span> ${term('horizon', 'Later')} ${term('average-return', 'avg')} ${term('win-rate', 'was higher')} ${term('excess-return', 'vs S&P 500')} ${term('sample-size', 'Cases')} ${term('edge')}</p><div class="sig-cards">${cards}</div>`;
 }
 
 function recentEvents(data) {
@@ -116,7 +117,7 @@ export async function render(el, { core, parts, isCurrent }) {
   <header class="stock-head">
     <div class="sh-title">
       <h1><span class="sh-sym">${esc(sym)}</span> <span class="sh-name">${esc(name)}</span></h1>
-      <p class="muted">${isEtf ? 'ETF (a fund that holds many stocks)' : esc([data.sector || info?.sector, data.industry || info?.industry].filter(Boolean).join(' · '))}</p>
+      <p class="muted">${isEtf ? `${term('etf', 'ETF')} (a fund that holds many stocks)` : esc([data.sector || info?.sector, data.industry || info?.industry].filter(Boolean).join(' · '))}</p>
     </div>
     <button type="button" class="btn star-btn ${watched ? 'on' : ''}" id="star" aria-pressed="${watched}"><span aria-hidden="true">${watched ? '★' : '☆'}</span> <span id="star-text">${watched ? 'In watchlist' : 'Add to watchlist'}</span></button>
     <div class="sh-price">
@@ -126,10 +127,10 @@ export async function render(el, { core, parts, isCurrent }) {
       <span class="muted small" id="px-note">Close on ${esc(fmtDate(bars.d[L]))}</span>
     </div>
     <dl class="sh-stats">
-      ${[['1 week', row?.chg5d], ['1 month', row?.chg1m], ['3 months', row?.chg3m], ['1 year', row?.chg1y], ['This year', row?.ytd]].map(([l, v]) => `<div><dt>${l}</dt><dd class="num">${pctHtml(v, 1)}</dd></div>`).join('')}
-      <div><dt>Trend</dt><dd>${trendBadge(trend)}</dd></div>
-      <div title="Momentum score 0–100: how this stock's 3-, 6- and 12-month performance ranks among S&P 500 stocks"><dt>Score</dt><dd class="num">${isNum(row?.score) ? `${row.score}<span class="muted">/100</span>` : '<span class="muted">–</span>'}</dd></div>
-      <div title="RSI(14): below 30 oversold, above 70 overbought"><dt>RSI</dt><dd class="num">${isNum(a.rsi[L]) ? a.rsi[L].toFixed(0) : '–'}</dd></div>
+      ${[['1 week', row?.chg5d], ['1 month', row?.chg1m], ['3 months', row?.chg3m], ['1 year', row?.chg1y], [term('ytd', 'This year'), row?.ytd]].map(([l, v]) => `<div><dt>${l}</dt><dd class="num">${pctHtml(v, 1)}</dd></div>`).join('')}
+      <div><dt>${term('trend', 'Trend')}</dt><dd>${trendBadge(trend)}</dd></div>
+      <div title="Momentum score 0–100: how this stock's 3-, 6- and 12-month performance ranks among S&P 500 stocks"><dt>${term('momentum-score', 'Score')}</dt><dd class="num">${isNum(row?.score) ? `${row.score}<span class="muted">/100</span>` : '<span class="muted">–</span>'}</dd></div>
+      <div title="RSI(14): below 30 oversold, above 70 overbought"><dt>${term('rsi', 'RSI')}</dt><dd class="num">${isNum(a.rsi[L]) ? a.rsi[L].toFixed(0) : '–'}</dd></div>
     </dl>
   </header>
 
@@ -152,7 +153,7 @@ export async function render(el, { core, parts, isCurrent }) {
       <div id="chart" class="chart" role="img" aria-label="Candlestick price chart of ${esc(sym)} with volume, moving averages, RSI and MACD. The same information is summarised in the text sections below."></div>
       <div class="chart-tip" id="ev-tip" hidden></div>
     </div>
-    <p class="muted small chart-help">Candles: <span class="chg up">▲ teal = closed higher</span>, <span class="chg down">▼ red = closed lower</span> than the day opened. Bars at the bottom of the price pane show trading volume. Arrows mark signals: ▲ below a candle is bullish, ▼ above is bearish. Hover or tap an arrow to see what happened next. Drag to move, scroll to zoom.</p>
+    <p class="muted small chart-help">${term('candlestick', 'Candles')}: <span class="chg up">▲ teal = closed higher</span>, <span class="chg down">▼ red = closed lower</span> than the day opened. Bars at the bottom of the price pane show trading ${term('volume')}. Arrows mark signals: ▲ below a candle is ${term('bullish')}, ▼ above is ${term('bearish')}. Hover or tap an arrow to see what happened next. Drag to move, scroll to zoom. The coloured lines are ${term('moving-average', 'moving averages')} (and ${term('bollinger-bands', 'Bollinger bands')} if switched on); the two panes under the price show ${term('rsi', 'RSI')} and ${term('macd', 'MACD')}.</p>
   </section>
 
   <div class="grid cols-2 uneven">
@@ -163,7 +164,7 @@ export async function render(el, { core, parts, isCurrent }) {
 
   <section class="card" aria-labelledby="h-stats">
     <h2 id="h-stats">Signals on this stock: did they work before?</h2>
-    <p class="muted">For every signal that has fired on ${esc(sym)}, this compares what happened afterwards with simply buying on a random day. History starts ${esc(fmtDate(bars.d[0]))}.</p>
+    <p class="muted">For every signal that has fired on ${esc(sym)}, this compares what happened afterwards with simply buying on a random day (a ${term('backtest')}). History starts ${esc(fmtDate(bars.d[0]))}.</p>
     ${statsSection(sym, data)}
     ${recentEvents(data)}
   </section>`;

@@ -3,17 +3,20 @@ import { esc, fmtDate, daysBetween, debounce, stockHref } from './util.js';
 import { applyTheme } from './store.js';
 import { loadCore, DATA_BASE } from './data.js';
 import * as live from './live.js';
+import './terms.js'; // tap-a-term pop-ups (glossary), works on any [data-term] element
 
 const ROUTES = {
   '': () => import('./pages/overview.js'),
   scanner: () => import('./pages/scanner.js'),
   stock: () => import('./pages/stock.js'),
   signals: () => import('./pages/signals.js'),
+  companion: () => import('./pages/companion.js'),
   learn: () => import('./pages/learn.js'),
+  glossary: () => import('./pages/glossary.js'),
   settings: () => import('./pages/settings.js'),
 };
-const NEEDS_DATA = new Set(['', 'scanner', 'stock', 'signals']);
-const TITLES = { '': 'Overview', scanner: 'Scanner', signals: 'Signal check', learn: 'Learn', settings: 'Settings' };
+const NEEDS_DATA = new Set(['', 'scanner', 'stock', 'signals', 'companion']);
+const TITLES = { '': 'Overview', scanner: 'Scanner', signals: 'Signal check', companion: 'Companion', learn: 'Learn', glossary: 'Glossary', settings: 'Settings' };
 
 const app = document.getElementById('app');
 let cleanup = null;

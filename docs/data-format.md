@@ -145,3 +145,124 @@ The app works fully from the files above (end-of-day). If the user saves a free 
 (stored only in their browser's localStorage, key `tr-finnhub-key`), the app adds live data from https://finnhub.io:
 `/quote`, `/stock/market-status?exchange=US`, `/company-news`, `/news?category=general`, and the trades WebSocket
 `wss://ws.finnhub.io?token=…`. Free-plan limit: 60 REST calls/min (the app stays under 50/min with a queue).
+
+## Companion: `data/companion.json` (the "stocks to watch" briefing)
+
+Written by `pipeline/companion.py` on every build. Rule-based (no AI, no forecast): a few S&P 500 stocks worth
+*watching* (never "buy"), each with an explanation, plus an honest replay of how the same rules did in the past.
+Stocks only (no ETFs). `rules_version` is 1; change it when a rule below changes.
+
+### Text markers
+
+Every text field may mark jargon as `[[term-id|visible words]]`, e.g. `[[golden-cross|golden cross]]`. The web app turns
+each marker into `<button type="button" class="term" data-term="term-id">visible words</button>` (visible words HTML-escaped).
+Texts are plain text otherwise (no HTML). Only these ids are allowed: `golden-cross`, `death-cross`, `52-week-high`,
+`52-week-low`, `rsi`, `overbought`, `oversold`, `macd`, `volume`, `volume-surge`, `moving-average`, `50-day-average`,
+`200-day-average`, `uptrend`, `downtrend`, `pullback`, `breakout`, `momentum`, `momentum-score`, `relative-strength`,
+`win-rate`, `baseline`, `backtest`, `sector`, `breadth`, `support`, `resistance`, `volatility`, `stop-loss`, `risk-reward`,
+`diversification`.
+
+### Picking rules (day t = `as_of`; the replay applies the same rules to past days)
+
+A stock is a **candidate** when it has a close, SMA50 and SMA200 on day t and at least one setup below is true.
+"Fired in the last 5 trading days" means an event (cooldown applied) with `days_ago` 0–4; the most recent one is used.
+`trend` is the snapshot definition.
+
+| setup id | label | risk | true when |
+|---|---|---|---|
+| `breakout` | Breakout to a new high | normal | `new_52w_high` fired in the last 5 days, trend is `up`, and close ≥ the 52-week high that was broken (the previous-252-day high on the event day) |
+| `pullback` | Pullback in an uptrend | normal | `pullback_bounce` fired in the last 5 days and trend is `up` |
+| `trend_turn` | Trend turning up | normal | close > SMA50 and close > SMA200, and one of: `golden_cross` fired; `cross_above_200` fired; `macd_bull_cross` fired while SMA50 < SMA200 and SMA50 is higher than 10 trading days ago |
+| `oversold` | Oversold bounce candidate | higher | `rsi_oversold` fired in the last 5 days, SMA50 > SMA200 and close ≥ SMA200 |
+
+**Evidence points** of one (stock, setup, signal); a stock with several options keeps the one with the most points:
+
+| factor | points |
+|---|---|
+| freshness | 15 / 12 / 9 / 6 / 3 for `days_ago` 0 / 1 / 2 / 3 / 4 |
+| trend | 15 if trend is `up`; else 8 if close > SMA50 and close > SMA200; else 4 if close > SMA200 |
+| momentum | `score` × 0.15 (0–15) |
+| relative strength | min(`rs3m`, 20) × 0.5 when `rs3m` > 0 (0–10) |
+| historical edge | (clamp(Δwin, −10, 10) + 5 × clamp(Δavg, −2, 2)) × weight, i.e. −20…+20. Δwin / Δavg = the signal's win rate / average return minus the baseline's, 20-day horizon. Source `stock` (this stock's own events and own baseline) when the stock has ≥ 10 finished cases, weight = min(1, n / 30); else source `pooled` (all stocks, as in signal-stats.json), weight 0.5 |
+| volume confirmation | +5 if `vol_ratio` on the signal day ≥ 1.5 or `volume_surge_up` fired in the last 5 days |
+| sector | +5 if ≥ 60 % of the sector's stocks are above their SMA50; −5 if < 40 % |
+| overbought | −10 if RSI14 > 75 |
+| overextended | −10 if close is more than 15 % above SMA50; −5 if more than 8 % |
+| thin history | −3 if the stock has fewer than 5 finished cases of the signal |
+
+Each factor is rounded to 1 decimal, the total too. A "finished case" on day t is an event whose 20-day forward return
+is already known on day t (event day + 20 bars ≤ t). On `as_of` these are exactly the `stats[signal]["20"]` numbers of
+`stocks/<SYMBOL>.json` (or of `signal-stats.json` for `pooled`).
+
+**Evidence level**: `stronger` ("Stronger evidence") from 58 points, and only if the setup's risk is `normal` and
+Δwin > 0 and Δavg > 0 (otherwise it is `some`); `some` ("Some evidence") from 48; `thin` ("Thin evidence") from 40.
+Below 40 points the candidate is dropped.
+
+**Selection**: sort by points (best first, ties by symbol), skip a stock when 2 picks of its sector are already in,
+stop at 8 picks. Fewer (or zero) picks on a day with few good setups: the list is never padded.
+
+### File format
+```json
+{"as_of":"2026-12-11","rules_version":1,
+ "intro":"The latest scan found 23 stocks with a fresh bullish setup, and 9 of them had enough evidence ... [[breadth|breadth]] ...",
+ "candidates":23,"qualified":9,
+ "picks":[
+  {"symbol":"LUV","name":"Southwest Airlines","sector":"Industrials",
+   "setup":"pullback","setup_label":"Pullback in an uptrend","risk":"normal",
+   "signal":"pullback_bounce","days_ago":0,
+   "evidence":{"level":"some","label":"Some evidence","points":53.2,
+               "factors":[{"label":"Fresh signal (latest day)","points":15},{"label":"Full uptrend","points":15}]},
+   "headline":"Dipped below its 50-day average and climbed back above it on the latest trading day",
+   "why":["2-4 bullets with concrete numbers"],
+   "watch":["2-3 checkable things with price levels"],
+   "risks":["1-3 honest risks, always at least one"],
+   "track":{"source":"stock","signal":"pullback_bounce","h":20,"n":16,"stock_n":16,
+            "win":50.0,"avg":1.21,"base_win":51.36,"base_avg":0.63,
+            "text":"After a [[pullback|pullback]] bounce, LUV was higher 1 month later in 50% of 16 cases, vs 51% on [[baseline|a random day]] ..."},
+   "close":43.74,"sma50":43.73,"sma200":42.76,"rsi14":52.1,"score":57,"rs3m":17.8}],
+ "rules":{"setups":[{"id":"breakout","label":"Breakout to a new high","risk":"normal","signals":["new_52w_high"],"criteria":"..."}],
+          "ranking":["one sentence per ranking factor"],"limits":["one sentence per limit"]},
+ "track_record":{
+   "verdict":{"kind":"same","text":"One month later the average pick had moved +1.1% ..."},
+   "from":"2019-12-17","to":"2026-12-04","step_days":5,"dates":351,"dates_without_picks":2,"picks":2569,"avg_picks":7.3,
+   "horizons":{"5":{"n":2569,"avg":0.29,"med":0.28,"win":53.33,"base_avg":0.32,"base_win":53.78,
+                    "spy_avg":0.26,"spy_win":61.62,"beat_spy":49.36,"dates":349,"dates_beat_base":46.7},"20":{"...":0},"60":{"...":0}},
+   "by_setup":{"breakout":{"n":964,"avg":0.66,"win":53.94,"base_avg":0.98,"spy_avg":0.8},"pullback":{"...":0},"trend_turn":{"...":0},"oversold":{"...":0}},
+   "by_level":{"stronger":{"...":0},"some":{"...":0},"thin":{"...":0}},
+   "by_year":[{"year":2020,"n":356,"avg":2.12,"win":56.46,"base_avg":2.28,"spy_avg":1.72}],
+   "recent":[{"d":"2026-11-12","symbol":"SNPS","setup":"pullback","r20":-5.98,"base20":-4.16}],
+   "notes":["caveats shown on the page"]},
+ "track_record_note":null}
+```
+- `candidates` = stocks with at least one setup; `qualified` = those with ≥ 40 points; `picks` ≤ `qualified` ≤ `candidates`.
+- `picks` are sorted best first (≤ 8, ≤ 2 per `sector`, unique symbols). `sector` is the universe sector (`"Other"` if null).
+  `close`, `sma50`, `sma200`, `rsi14`, `score`, `rs3m` equal the snapshot row. `signal` + `days_ago` appear in the snapshot row's `signals`.
+- `evidence.factors`: the points table above, only the factors that applied; they add up to `evidence.points`.
+- `track`: the "historical edge" numbers used for ranking (`h` is always 20). `source` says whose record it is; `n` = cases in that
+  record; `stock_n` = the stock's own finished cases (always given). `win`/`avg` vs `base_win`/`base_avg` (the same source's baseline).
+  All `null` only when `n` is 0.
+- `intro`: one paragraph: how many setups were found and passed, the dominant setup type / sectors, and one line of market
+  context from `market.json` (`breadth.pct_above_50`).
+- `rules`: the texts of the "How the companion picks" box (same content as the tables above, in plain words).
+
+### `track_record` (replay of past briefings, no look-ahead)
+
+- The picking rules are replayed on every 5th trading day counted back from `as_of` (`step_days` 5, so the last replayed day is
+  `as_of` − 5 bars), not earlier than 756 trading days after the start of the history (warm-up, so the statistics have data).
+  One briefing per 5 days means every signal is judged once.
+- **No look-ahead**: on a replayed day t the rules read only values of day t or earlier. Indicators and `score` are those of
+  day t; the "historical edge" uses only finished cases (outcome known on day t), per stock and pooled, and the baselines
+  likewise. `pipeline/tests/test_companion.py` rebuilds from price history cut off at day t and requires identical picks.
+- `horizons[h]` (h = 5, 20, 60), over the picks whose h-day forward return exists: `n`, `avg`, `med`, `win` of the picks;
+  `base_avg` / `base_win` = for each pick, the mean forward return / share of risers among ALL stocks with an SMA200 on the same day
+  ("the average stock"), averaged over the picks; `spy_avg` / `spy_win` = SPY over the same days; `beat_spy` = % of picks that beat SPY;
+  `dates` = replayed days with at least one such pick; `dates_beat_base` = % of those days on which the picks' mean beat the average stock.
+- `by_setup`, `by_level`, `by_year`: the 20-day numbers (`n`, `avg`, `win`, `base_avg`, `spy_avg`) split by setup id, evidence level,
+  and calendar year of the replayed day. `recent`: the last (up to 12) replayed picks with a known 20-day return, newest first
+  (`r20` = the pick, `base20` = the average stock).
+- `verdict`: `kind` is `better` (20-day `avg` − `base_avg` ≥ 0.3 and `dates_beat_base` ≥ 52), `worse` (difference ≤ −0.3 or
+  `dates_beat_base` < 45), else `same`; `na` when nothing is finished. `text` says it in plain words.
+- Known limits, also listed in `notes`: the universe is today's S&P 500 (survivorship bias lifts picks and baseline alike), no
+  trading costs, and past results do not guarantee future results.
+- `track_record` is `null` (and `track_record_note` explains why) when there are fewer than 20 replay days or 30 replayed picks,
+  e.g. in a small `--symbols` build. A full build must have one.

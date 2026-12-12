@@ -27,6 +27,24 @@ SNAP_KEYS = ["symbol", "close", "chg1d", "chg5d", "chg1m", "chg3m", "chg6m", "ch
              "sma200", "pct_from_52w_high", "pct_from_52w_low", "vol_ratio", "trend", "score", "rs3m", "signals"]
 MAX_ERRORS = 60
 
+# ---- companion.json (see "data/companion.json" in docs/data-format.md)
+TERM_IDS = {
+    "golden-cross", "death-cross", "52-week-high", "52-week-low", "rsi", "overbought", "oversold", "macd", "volume",
+    "volume-surge", "moving-average", "50-day-average", "200-day-average", "uptrend", "downtrend", "pullback", "breakout",
+    "momentum", "momentum-score", "relative-strength", "win-rate", "baseline", "backtest", "sector", "breadth", "support",
+    "resistance", "volatility", "stop-loss", "risk-reward", "diversification",
+}
+TERM_RE = re.compile(r"\[\[([^\]|]*)\|([^\]|]*)\]\]")
+COMPANION_SETUPS = {
+    "breakout": ("normal", ["new_52w_high"]),
+    "pullback": ("normal", ["pullback_bounce"]),
+    "trend_turn": ("normal", ["golden_cross", "cross_above_200", "macd_bull_cross"]),
+    "oversold": ("higher", ["rsi_oversold"]),
+}
+COMPANION_LEVELS = {"stronger": 58, "some": 48, "thin": 40}
+COMPANION_LABELS = {"stronger": "Stronger evidence", "some": "Some evidence", "thin": "Thin evidence"}
+COMPANION_MAX_PICKS, COMPANION_MAX_PER_SECTOR, COMPANION_MIN_STOCK_CASES = 8, 2, 10
+
 
 class Checker:
     def __init__(self) -> None:
@@ -88,6 +106,190 @@ class Checker:
             self.num(s["xs"], f"{where}.xs", -10000, 10000)
         self.num(s["avg"], f"{where}.avg", -100, 10000)
         self.num(s["win"], f"{where}.win", 0, 100)
+
+
+def check_text(c: Checker, text, where: str) -> None:
+    """Plain text with optional [[term-id|visible words]] markers (ids from the fixed list)."""
+    if not c.ok(isinstance(text, str) and text.strip() != "", f"{where}: must be a non-empty string"):
+        return
+    for tid, words in TERM_RE.findall(text):
+        c.ok(tid in TERM_IDS, f"{where}: unknown term id {tid!r}")
+        c.ok(words.strip() != "", f"{where}: empty visible words for term {tid!r}")
+    rest = TERM_RE.sub("", text)
+    c.ok("[[" not in rest and "]]" not in rest, f"{where}: malformed [[term|words]] marker")
+    c.ok("<" not in text and ">" not in text, f"{where}: must be plain text (no HTML)")
+
+
+def check_companion(c: Checker, folder: Path, as_of: str, universe: list, snap: dict, sigstats: dict, partial: bool) -> None:
+    comp = c.load(folder / "companion.json")
+    if comp is None or not c.keys(comp, ["as_of", "rules_version", "intro", "candidates", "qualified", "picks", "rules",
+                                         "track_record", "track_record_note"], "companion"):
+        return
+    c.ok(comp["as_of"] == as_of, "companion.as_of != meta.as_of")
+    c.ok(comp["rules_version"] == 1, "companion.rules_version must be 1")
+    check_text(c, comp["intro"], "companion.intro")
+    picks = comp["picks"] if isinstance(comp["picks"], list) else []
+    c.ok(isinstance(comp["picks"], list), "companion.picks must be a list")
+    c.num(comp["candidates"], "companion.candidates", lo=0, nullable=False, integer=True)
+    c.num(comp["qualified"], "companion.qualified", lo=0, nullable=False, integer=True)
+    if isinstance(comp["candidates"], int) and isinstance(comp["qualified"], int):
+        c.ok(len(picks) <= comp["qualified"] <= comp["candidates"], "companion: need picks <= qualified <= candidates")
+    c.ok(len(picks) <= COMPANION_MAX_PICKS, f"companion: more than {COMPANION_MAX_PICKS} picks")
+
+    # rules (shown on the page as "How the companion picks")
+    rules = comp["rules"]
+    if c.keys(rules, ["setups", "ranking", "limits"], "companion.rules"):
+        c.ok([s.get("id") for s in rules["setups"]] == list(COMPANION_SETUPS), "companion.rules.setups: ids/order differ from the contract")
+        for s in rules["setups"]:
+            w = f"companion.rules.setups {s.get('id')}"
+            if c.keys(s, ["id", "label", "risk", "signals", "criteria"], w) and s["id"] in COMPANION_SETUPS:
+                c.ok((s["risk"], s["signals"]) == COMPANION_SETUPS[s["id"]], f"{w}: risk/signals differ from the contract")
+                check_text(c, s["criteria"], f"{w}.criteria")
+        for k in ("ranking", "limits"):
+            c.ok(isinstance(rules[k], list) and len(rules[k]) > 0, f"companion.rules.{k} must be a non-empty list")
+            for i, t in enumerate(rules[k] if isinstance(rules[k], list) else []):
+                check_text(c, t, f"companion.rules.{k}[{i}]")
+
+    uni = {e["symbol"]: e for e in universe if isinstance(e, dict) and "symbol" in e}
+    seen, per_sector, prev_points = set(), {}, None
+    for i, p in enumerate(picks):
+        w = f"companion.picks[{i}] {p.get('symbol') if isinstance(p, dict) else ''}"
+        if not c.keys(p, ["symbol", "name", "sector", "setup", "setup_label", "risk", "signal", "days_ago", "evidence", "headline",
+                          "why", "watch", "risks", "track", "close", "sma50", "sma200", "rsi14", "score", "rs3m"], w):
+            continue
+        sym = p["symbol"]
+        u = uni.get(sym)
+        if not c.ok(u is not None and u["type"] == "stock", f"{w}: not a stock of the universe"):
+            continue
+        c.ok(sym not in seen, f"{w}: symbol picked twice")
+        seen.add(sym)
+        c.ok(p["name"] == u["name"], f"{w}.name differs from universe.json")
+        c.ok(p["sector"] == (u["sector"] or "Other"), f"{w}.sector differs from universe.json")
+        per_sector[p["sector"]] = per_sector.get(p["sector"], 0) + 1
+        setup = COMPANION_SETUPS.get(p["setup"])
+        if c.ok(setup is not None, f"{w}.setup: unknown {p['setup']!r}"):
+            c.ok(p["risk"] == setup[0], f"{w}.risk must be {setup[0]!r}")
+            c.ok(p["signal"] in setup[1], f"{w}.signal {p['signal']!r} does not belong to setup {p['setup']}")
+        c.ok(isinstance(p["setup_label"], str) and p["setup_label"] != "", f"{w}.setup_label empty")
+        c.num(p["days_ago"], f"{w}.days_ago", 0, 4, nullable=False, integer=True)
+        row = snap.get(sym)
+        if row:
+            c.ok(any(s.get("id") == p["signal"] and s.get("days_ago") == p["days_ago"] for s in row["signals"]),
+                 f"{w}: signal {p['signal']} ({p['days_ago']} days ago) is not in the snapshot signals")
+            for k in ("close", "sma50", "sma200", "rsi14", "score", "rs3m"):
+                c.ok(p[k] == row[k], f"{w}.{k}={p[k]} differs from snapshot ({row[k]})")
+        ev = p["evidence"]
+        if c.keys(ev, ["level", "label", "points", "factors"], f"{w}.evidence") and c.ok(ev["level"] in COMPANION_LEVELS, f"{w}.evidence.level: {ev['level']!r}"):
+            c.ok(ev["label"] == COMPANION_LABELS[ev["level"]], f"{w}.evidence.label does not match the level")
+            c.num(ev["points"], f"{w}.evidence.points", -100, 100, nullable=False)
+            if isinstance(ev["points"], (int, float)):
+                c.ok(ev["points"] >= COMPANION_LEVELS[ev["level"]], f"{w}: {ev['points']} points is too few for level {ev['level']}")
+                c.ok(ev["level"] != "thin" or ev["points"] < COMPANION_LEVELS["some"], f"{w}: {ev['points']} points should be level 'some'")
+                c.ok(prev_points is None or ev["points"] <= prev_points, f"{w}: picks must be sorted by points, best first")
+                prev_points = ev["points"]
+                fs = ev["factors"] if isinstance(ev["factors"], list) else []
+                c.ok(len(fs) > 0 and all(isinstance(f, dict) and isinstance(f.get("label"), str) and isinstance(f.get("points"), (int, float)) for f in fs),
+                     f"{w}.evidence.factors: need a list of {{label, points}}")
+                if fs and all(isinstance(f, dict) and isinstance(f.get("points"), (int, float)) for f in fs):
+                    c.ok(abs(sum(f["points"] for f in fs) - ev["points"]) < 0.11, f"{w}: factor points do not add up to {ev['points']}")
+            c.ok(not (ev["level"] == "stronger" and p["risk"] == "higher"), f"{w}: a higher-risk setup cannot be 'stronger'")
+        check_text(c, p["headline"], f"{w}.headline")
+        for k, lo, hi in (("why", 2, 4), ("watch", 2, 3), ("risks", 1, 3)):
+            lst = p[k] if isinstance(p[k], list) else []
+            c.ok(lo <= len(lst) <= hi, f"{w}.{k}: expected {lo}-{hi} entries, got {len(lst)}")
+            for j, t in enumerate(lst):
+                check_text(c, t, f"{w}.{k}[{j}]")
+        if p["setup"] in ("breakout", "pullback") and row:
+            c.ok(row["trend"] == "up", f"{w}: setup {p['setup']} needs an uptrend")
+
+        tr = p["track"]
+        if not c.keys(tr, ["source", "signal", "h", "n", "stock_n", "win", "avg", "base_win", "base_avg", "text"], f"{w}.track"):
+            continue
+        check_text(c, tr["text"], f"{w}.track.text")
+        c.ok(tr["signal"] == p["signal"] and tr["h"] == 20, f"{w}.track: signal/h must match the pick (h = 20)")
+        c.ok(tr["source"] in ("stock", "pooled"), f"{w}.track.source: {tr['source']!r}")
+        c.num(tr["n"], f"{w}.track.n", lo=0, nullable=False, integer=True)
+        c.num(tr["stock_n"], f"{w}.track.stock_n", lo=0, nullable=False, integer=True)
+        for k in ("win", "base_win"):
+            c.num(tr[k], f"{w}.track.{k}", 0, 100)
+        if ev.get("level") == "stronger" and None not in (tr["win"], tr["base_win"], tr["avg"], tr["base_avg"]):
+            c.ok(tr["win"] > tr["base_win"] - 0.011 and tr["avg"] > tr["base_avg"] - 0.011, f"{w}: 'stronger' needs a signal history that beat a random day")
+        stock = c.load(folder / "stocks" / f"{sym}.json")
+        if stock is None or tr["source"] not in ("stock", "pooled"):
+            continue
+        own = (stock.get("stats", {}).get(p["signal"]) or {}).get("20") or {"n": 0}
+        c.ok(tr["stock_n"] == own["n"], f"{w}.track.stock_n={tr['stock_n']} != {own['n']} in stocks/{sym}.json")
+        if tr["source"] == "stock":
+            c.ok(own["n"] >= COMPANION_MIN_STOCK_CASES, f"{w}.track: source 'stock' needs at least {COMPANION_MIN_STOCK_CASES} cases")
+            want, base = own, (stock.get("baseline") or {}).get("20") or {}
+        else:
+            c.ok(own["n"] < COMPANION_MIN_STOCK_CASES, f"{w}.track: the stock has {own['n']} cases, so source must be 'stock'")
+            want = (sigstats.get("signals", {}).get(p["signal"]) or {}).get("20") or {}
+            base = (sigstats.get("baseline") or {}).get("20") or {}
+        c.ok(tr["n"] == want.get("n"), f"{w}.track.n={tr['n']} != {want.get('n')} in the {tr['source']} stats")
+        for k, ref in (("win", want.get("win")), ("avg", want.get("avg")), ("base_win", base.get("win")), ("base_avg", base.get("avg"))):
+            same = tr[k] == ref if None in (tr[k], ref) else abs(tr[k] - ref) < 0.011
+            c.ok(same, f"{w}.track.{k}={tr[k]} != {ref} in the {tr['source']} stats")
+    for sector, n in per_sector.items():
+        c.ok(n <= COMPANION_MAX_PER_SECTOR, f"companion: {n} picks from sector {sector!r} (max {COMPANION_MAX_PER_SECTOR})")
+
+    # the companion's own track record (replay)
+    tr = comp["track_record"]
+    if tr is None:
+        c.ok(isinstance(comp["track_record_note"], str) and comp["track_record_note"] != "", "companion.track_record_note must explain a missing track record")
+        c.ok(partial, "companion.track_record is missing in a full build")
+        return
+    c.ok(comp["track_record_note"] is None, "companion.track_record_note must be null when there is a track record")
+    if not c.keys(tr, ["verdict", "from", "to", "step_days", "dates", "dates_without_picks", "picks", "avg_picks", "horizons",
+                       "by_setup", "by_level", "by_year", "recent", "notes"], "companion.track_record"):
+        return
+    if c.keys(tr["verdict"], ["kind", "text"], "companion.track_record.verdict"):
+        c.ok(tr["verdict"]["kind"] in ("better", "same", "worse", "na"), "companion.track_record.verdict.kind")
+        check_text(c, tr["verdict"]["text"], "companion.track_record.verdict.text")
+    if c.date(tr["from"], "companion.track_record.from") and c.date(tr["to"], "companion.track_record.to"):
+        c.ok(tr["from"] <= tr["to"] < as_of, "companion.track_record: need from <= to < as_of (a replayed day needs a known outcome)")
+    c.ok(tr["step_days"] == 5, "companion.track_record.step_days must be 5")
+    for k in ("dates", "dates_without_picks", "picks"):
+        c.num(tr[k], f"companion.track_record.{k}", lo=0, nullable=False, integer=True)
+    c.ok(isinstance(tr["notes"], list) and len(tr["notes"]) >= 3, "companion.track_record.notes: the caveats are missing")
+    for i, t in enumerate(tr["notes"] if isinstance(tr["notes"], list) else []):
+        check_text(c, t, f"companion.track_record.notes[{i}]")
+    c.ok(set(tr["horizons"]) == set(HORIZONS), "companion.track_record.horizons must hold 5, 20 and 60")
+    prev_n = None
+    for h in HORIZONS:
+        b = tr["horizons"].get(h)
+        w = f"companion.track_record.horizons.{h}"
+        if not c.keys(b, ["n", "avg", "med", "win", "base_avg", "base_win", "spy_avg", "spy_win", "beat_spy", "dates", "dates_beat_base"], w):
+            continue
+        c.num(b["n"], f"{w}.n", lo=0, nullable=False, integer=True)
+        if isinstance(b["n"], int) and isinstance(tr["picks"], int):
+            c.ok(b["n"] <= tr["picks"] and (prev_n is None or b["n"] <= prev_n), f"{w}.n must not exceed the picks or grow with the horizon")
+            prev_n = b["n"]
+        for k in ("avg", "med", "base_avg", "spy_avg"):
+            c.num(b[k], f"{w}.{k}", -100, 1000, nullable=b["n"] == 0)
+        for k in ("win", "base_win", "spy_win", "beat_spy", "dates_beat_base"):
+            c.num(b[k], f"{w}.{k}", 0, 100, nullable=b["n"] == 0)
+    for group, ids in (("by_setup", list(COMPANION_SETUPS)), ("by_level", list(COMPANION_LEVELS))):
+        c.ok(list(tr[group]) == ids, f"companion.track_record.{group} must hold {ids}")
+        total = 0
+        for k, b in tr[group].items():
+            if c.keys(b, ["n", "avg", "win", "base_avg", "spy_avg"], f"companion.track_record.{group}.{k}"):
+                c.num(b["n"], f"companion.track_record.{group}.{k}.n", lo=0, nullable=False, integer=True)
+                total += b["n"] if isinstance(b["n"], int) else 0
+        if isinstance(tr["horizons"].get("20"), dict):
+            c.ok(total == tr["horizons"]["20"].get("n"), f"companion.track_record.{group}: counts must add up to horizons.20.n")
+    years = [y.get("year") for y in tr["by_year"]]
+    c.ok(years == sorted(set(years)), "companion.track_record.by_year must be sorted by year")
+    for y in tr["by_year"]:
+        c.keys(y, ["year", "n", "avg", "win", "base_avg", "spy_avg"], "companion.track_record.by_year")
+    c.ok(len(tr["recent"]) <= 12, "companion.track_record.recent: at most 12 entries")
+    for r in tr["recent"]:
+        if c.keys(r, ["d", "symbol", "setup", "r20", "base20"], "companion.track_record.recent"):
+            c.ok(tr["from"] <= r["d"] <= tr["to"], "companion.track_record.recent: date outside the replay range")
+            c.ok(r["setup"] in COMPANION_SETUPS and r["symbol"] in uni, "companion.track_record.recent: unknown setup/symbol")
+            c.num(r["r20"], "companion.track_record.recent.r20", -100, 1000, nullable=False)
+    if not partial:
+        c.ok(tr["dates"] >= 100 and tr["picks"] >= 300, f"companion.track_record: suspiciously small replay ({tr['dates']} dates, {tr['picks']} picks)")
 
 
 def check(folder: Path, partial: bool = False, min_universe: int = 450) -> list[str]:
@@ -274,6 +476,9 @@ def check(folder: Path, partial: bool = False, min_universe: int = 450) -> list[
         if not partial:
             w20 = (sigstats["baseline"].get("20") or {}).get("win")
             c.ok(w20 is not None and 45 <= w20 <= 70, f"pooled baseline 20d win rate not believable: {w20}")
+
+    # ---- companion
+    check_companion(c, folder, as_of, universe, snap, sigstats, partial)
 
     # ---- stock files
     stocks_dir = folder / "stocks"

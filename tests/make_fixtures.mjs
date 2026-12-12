@@ -1,7 +1,7 @@
 // Generates synthetic fixture data that follows docs/data-format.md exactly.
 // Usage: node tests/make_fixtures.mjs [outDir]   (default: tests/fixtures/data)
 // Prices are a seeded random walk: realistic in shape, NOT real market data.
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync, rmSync, copyFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sma, rsi, macd, rollingExtremes } from '../js/indicators.js';
@@ -218,4 +218,158 @@ for (const id of SIGNAL_IDS) {
 writeFileSync(join(out, 'signal-stats.json'), JSON.stringify(pooled));
 writeFileSync(join(out, 'meta.json'), JSON.stringify({ schema_version: 1, generated_at: new Date().toISOString().replace(/\.\d+Z$/, 'Z'), as_of: asOf, history_start: days[0],
   source: 'SYNTHETIC FIXTURE DATA (random walk), not real prices', universe_count: universe.length, signal_ids: SIGNAL_IDS, failed_symbols: [] }, null, 2));
-console.log(`fixtures written to ${out}: ${universe.length} symbols, ${N_DAYS} bars, as_of ${asOf}`);
+
+// ---------------------------------------------------------------------------------------------
+// companion.json ("data/companion.json" in docs/data-format.md). The picks follow the contract's
+// rules and formulas on the fixture prices. The track record is NOT a real replay here: its
+// numbers are made up (but shaped exactly like the real file) so the page can be tested.
+const r1 = (v) => Math.round(v * 10) / 10;
+const clampN = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const money = (v) => '$' + v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const signedPct = (v) => (Number(Math.abs(v).toFixed(1)) === 0 ? '0.0%' : `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(1)}%`);
+const A50 = (v) => `[[50-day-average|50-day average]] (${money(v)})`;
+const A200 = (v) => `[[200-day-average|200-day average]] (${money(v)})`;
+const C_SETUPS = [
+  { id: 'breakout', label: 'Breakout to a new high', risk: 'normal', signals: ['new_52w_high'],
+    criteria: 'The stock closed at a new [[52-week-high|52-week high]] in the last 5 trading days, it is in an [[uptrend|uptrend]], and the price is still at or above the old high it broke.' },
+  { id: 'pullback', label: 'Pullback in an uptrend', risk: 'normal', signals: ['pullback_bounce'],
+    criteria: 'A stock in an [[uptrend|uptrend]] dipped below its [[50-day-average|50-day average]] and closed back above it in the last 5 trading days (a [[pullback|pullback]] bounce).' },
+  { id: 'trend_turn', label: 'Trend turning up', risk: 'normal', signals: ['golden_cross', 'cross_above_200', 'macd_bull_cross'],
+    criteria: 'A [[golden-cross|golden cross]], a close back above the [[200-day-average|200-day average]], or a bullish [[macd|MACD]] cross in a recovering stock, with the price above both averages.' },
+  { id: 'oversold', label: 'Oversold bounce candidate', risk: 'higher', signals: ['rsi_oversold'],
+    criteria: '[[rsi|RSI]] dropped below 30 ([[oversold|oversold]]) in a stock whose long-term trend is still up. Labelled higher risk.' },
+];
+const C_PHRASE = { golden_cross: 'a [[golden-cross|golden cross]]', new_52w_high: 'a new [[52-week-high|52-week high]]', rsi_oversold: 'an [[oversold|oversold]] RSI reading',
+  macd_bull_cross: 'a bullish [[macd|MACD]] cross', cross_above_200: 'a close back above the [[200-day-average|200-day average]]', pullback_bounce: 'a [[pullback|pullback]] bounce' };
+const C_RULES = { setups: C_SETUPS,
+  ranking: ['Freshness: the newer the signal, the more it counts.', 'Trend: 15 points for a full [[uptrend|uptrend]].', '[[momentum-score|Momentum score]]: up to 15 points.',
+    '[[relative-strength|Relative strength]]: up to 10 points.', 'Historical edge, from −20 to +20 points: the signal\'s [[win-rate|win rate]] and average return 1 month later vs a random day.',
+    '[[volume|Volume]] confirmation: +5.', '[[sector|Sector]]: +5 if healthy, −5 if weak.', 'Overextension penalties: [[rsi|RSI]] above 75 ([[overbought|overbought]]) or far above the 50-day average.'],
+  limits: ['Only S&P 500 stocks. A setup needs at least 40 points to be shown.', 'At most 8 picks a day and at most 2 from the same sector ([[diversification|diversification]]).',
+    'On a day with few good setups the list is shorter, or empty.'] };
+
+const sectorAbove = Object.fromEntries(market.sectors.map((x) => [x.sector, x.pct_above_50]));
+function edgeFor(sym, sig) {
+  const own = statsFor(all[sym], false);
+  const st = own.stats[sig]?.[20];
+  const stockN = st ? st.n : 0;
+  if (stockN >= 10) return { source: 'stock', n: st.n, stock_n: stockN, win: st.win, avg: st.avg, base_win: own.baseline[20].win, base_avg: own.baseline[20].avg };
+  const ps = pooled.signals[sig][20];
+  if (!ps.n) return { source: 'pooled', n: 0, stock_n: stockN, win: null, avg: null, base_win: null, base_avg: null };
+  return { source: 'pooled', n: ps.n, stock_n: stockN, win: ps.win, avg: ps.avg, base_win: pooled.baseline[20].win, base_avg: pooled.baseline[20].avg };
+}
+function scoreOption(r, a, setup, sig, d) {
+  const c = r.close, s50 = a.s50[L], s200 = a.s200[L], e = edgeFor(r.symbol, sig), f = [];
+  f.push([`Fresh signal (${d === 0 ? 'latest day' : `${d} trading day${d === 1 ? '' : 's'} old`})`, [15, 12, 9, 6, 3][d]]);
+  if (r.trend === 'up') f.push(['Full uptrend', 15]); else if (c > s50 && c > s200) f.push(['Price above both averages', 8]); else if (c > s200) f.push(['Price above its 200-day average', 4]);
+  if (r.score !== null) f.push([`Momentum score ${r.score}`, r1(r.score * 0.15)]);
+  if (r.rs3m > 0) f.push(['Beat the market over 3 months', r1(clampN(r.rs3m, 0, 20) * 0.5)]);
+  let dWin = null, dAvg = null;
+  if (e.n) { dWin = e.win - e.base_win; dAvg = e.avg - e.base_avg;
+    f.push([`History of this signal vs a random day (${e.source === 'stock' ? "this stock's own history" : 'all S&P 500 stocks'})`, r1((clampN(dWin, -10, 10) + 5 * clampN(dAvg, -2, 2)) * (e.source === 'stock' ? Math.min(1, e.n / 30) : 0.5))]); }
+  const volDay = a.volRatio[L - d];
+  if (r.signals.some((x) => x.id === 'volume_surge_up') || (volDay !== null && volDay >= 1.5)) f.push(['Volume confirmation', 5]);
+  const sec = sectorAbove[a.info.sector];
+  if (sec >= 60) f.push(['Healthy sector', 5]); else if (sec < 40) f.push(['Weak sector', -5]);
+  if (r.rsi14 > 75) f.push(['Overbought (RSI above 75)', -10]);
+  const ext50 = (c / s50 - 1) * 100;
+  if (ext50 > 15) f.push(['Far above its 50-day average', -10]); else if (ext50 > 8) f.push(['Stretched above its 50-day average', -5]);
+  if (e.stock_n < 5) f.push(['Very few past cases on this stock', -3]);
+  const pts = r1(f.reduce((x, y) => x + y[1], 0));
+  const risk = C_SETUPS.find((x) => x.id === setup).risk;
+  let level = pts >= 58 ? 'stronger' : pts >= 48 ? 'some' : pts >= 40 ? 'thin' : null;
+  if (level === 'stronger' && !(risk === 'normal' && dWin > 0 && dAvg > 0)) level = 'some';
+  return { r, a, setup, sig, d, e, f, pts, level, risk, dWin, dAvg, ext50 };
+}
+const cCands = [];
+for (const r of stockRows) {
+  const a = all[r.symbol], c = r.close, s50 = a.s50[L], s200 = a.s200[L];
+  if (s50 === null || s200 === null) continue;
+  const ago = (id) => { const x = r.signals.find((y) => y.id === id); return x ? x.days_ago : null; };
+  const opts = []; let d;
+  if ((d = ago('new_52w_high')) !== null && r.trend === 'up' && c >= a.ext.hi[L - d]) opts.push(['breakout', 'new_52w_high', d]);
+  if ((d = ago('pullback_bounce')) !== null && r.trend === 'up') opts.push(['pullback', 'pullback_bounce', d]);
+  if (c > s50 && c > s200) {
+    for (const g of ['golden_cross', 'cross_above_200']) if ((d = ago(g)) !== null) opts.push(['trend_turn', g, d]);
+    if ((d = ago('macd_bull_cross')) !== null && s50 < s200 && s50 > a.s50[L - 10]) opts.push(['trend_turn', 'macd_bull_cross', d]);
+  }
+  if ((d = ago('rsi_oversold')) !== null && s50 > s200 && c >= s200) opts.push(['oversold', 'rsi_oversold', d]);
+  if (!opts.length) continue;
+  cCands.push(opts.map(([setup, sig, dd]) => scoreOption(r, a, setup, sig, dd)).sort((x, y) => y.pts - x.pts)[0]);
+}
+const cQualified = cCands.filter((x) => x.level).sort((x, y) => y.pts - x.pts || (x.r.symbol < y.r.symbol ? -1 : 1));
+const cPicks = []; { const perSector = {};
+  for (const x of cQualified) { const sct = x.a.info.sector; if ((perSector[sct] || 0) >= 2) continue; perSector[sct] = (perSector[sct] || 0) + 1; cPicks.push(x); if (cPicks.length === 8) break; } }
+function describePick(x) {
+  const { r, a, setup, sig, d, e } = x, sym = r.symbol, c = r.close, s50 = r.sma50, s200 = r.sma200;
+  const when = d === 0 ? 'on the latest trading day' : `${d} trading day${d === 1 ? '' : 's'} ago`;
+  const hi60 = Math.max(...a.bars.c.slice(-60)), lo20 = Math.min(...a.bars.c.slice(-20));
+  const why = [], watch = [], risks = []; let headline;
+  if (setup === 'breakout') {
+    headline = `Closed at a new 1-year high ${when}`;
+    why.push(`It closed above its previous [[52-week-high|52-week high]] of ${money(a.ext.hi[L - d])} ${when}. That is a [[breakout|breakout]]; the price is now ${money(c)}.`);
+    watch.push(`The price stays above the old high of ${money(a.ext.hi[L - d])}. Old [[resistance|resistance]] often turns into [[support|support]].`, `If it dips, it holds above its ${A50(s50)}.`);
+    risks.push(`Failed breakout: if the price falls back below ${money(a.ext.hi[L - d])}, the move has not held.`);
+  } else if (setup === 'pullback') {
+    headline = `Dipped below its 50-day average and climbed back above it ${when}`;
+    why.push(`It closed back above its ${A50(s50)} ${when} after a dip below it. That is a [[pullback|pullback]] bounce; the price is now ${money(c)}.`);
+    watch.push(`The price stays above its ${A50(s50)}.`, `It does not close below the recent low of ${money(lo20)}.`);
+    risks.push(`The bounce can fail: a close back below the 50-day average (${money(s50)}) would mean the dip is not over.`);
+  } else if (setup === 'trend_turn') {
+    headline = sig === 'golden_cross' ? `Its 50-day average crossed above the 200-day average ${when}` : sig === 'cross_above_200' ? `Closed back above its 200-day average ${when}` : `Momentum turned up ${when} while the price is back above both averages`;
+    why.push(sig === 'macd_bull_cross' ? `A bullish [[macd|MACD]] cross fired ${when}: short-term [[momentum|momentum]] turned up. The price (${money(c)}) is above both its ${A50(s50)} and its ${A200(s200)}.`
+      : sig === 'golden_cross' ? `A [[golden-cross|golden cross]] happened ${when}: the ${A50(s50)} moved above the ${A200(s200)}.` : `It closed back above its ${A200(s200)} ${when}; the price is now ${money(c)}.`);
+    watch.push(`The price stays above its ${A200(s200)}.`, hi60 > c * 1.002 ? `It breaks above its recent high of ${money(hi60)}.` : `It also holds above its ${A50(s50)}.`);
+    risks.push(`Early turns often fail. A close back below ${money(s200)} would cancel the idea.`);
+  } else {
+    headline = `Sold off into oversold territory ${when}, while the long-term trend is still up`;
+    why.push(`[[rsi|RSI]] fell below 30 ${when}, which is called [[oversold|oversold]]. RSI is ${r.rsi14.toFixed(0)} now and the price is ${money(c)}.`);
+    watch.push(`RSI climbs back above 30 and the price stops making new lows below ${money(lo20)}.`, `The price holds above its ${A200(s200)}.`);
+    risks.push('Higher risk: a falling stock can keep falling. Check the news first.');
+  }
+  if (r.trend === 'up' && setup !== 'oversold') why.push(`It is in an [[uptrend|uptrend]]: the price (${money(c)}) is above its ${A50(s50)}, which is above its ${A200(s200)}.`);
+  why.push(`[[momentum-score|Momentum score]] ${r.score} out of 100. Over the last 3 months it ${r.rs3m > 0 ? 'beat' : 'trailed'} the S&P 500 by ${Math.abs(r.rs3m).toFixed(1)} percentage points ([[relative-strength|relative strength]]).`);
+  if (r.rsi14 > 70) risks.push(`It has already run a lot: [[rsi|RSI]] is ${r.rsi14.toFixed(0)} ([[overbought|overbought]] above 70).`);
+  if (e.source === 'pooled') risks.push(`Thin history: ${sym} has only ${e.stock_n} finished case${e.stock_n === 1 ? '' : 's'} of this signal.`);
+  const vs = e.n ? `vs ${e.base_win.toFixed(0)}% on [[baseline|a random day]] (average move ${signedPct(e.avg)} vs ${signedPct(e.base_avg)})` : '';
+  const text = !e.n ? `There is no finished history of ${C_PHRASE[sig]} to compare with yet.`
+    : e.source === 'stock' ? `After ${C_PHRASE[sig]}, ${sym} was higher 1 month later in ${e.win.toFixed(0)}% of ${e.n} cases, ${vs}.`
+      : `${sym} has only ${e.stock_n} finished case${e.stock_n === 1 ? '' : 's'} of its own, too few to judge, so this is the record of all S&P 500 stocks: after ${C_PHRASE[sig]}, a stock was higher 1 month later in ${e.win.toFixed(0)}% of ${e.n.toLocaleString('en-US')} cases, ${vs}.`;
+  return { symbol: sym, name: a.info.name, sector: a.info.sector, setup, setup_label: C_SETUPS.find((s) => s.id === setup).label, risk: x.risk, signal: sig, days_ago: d,
+    evidence: { level: x.level, label: { stronger: 'Stronger evidence', some: 'Some evidence', thin: 'Thin evidence' }[x.level], points: x.pts, factors: x.f.map(([label, points]) => ({ label, points })) },
+    headline, why: why.slice(0, 4), watch: watch.slice(0, 3), risks: risks.slice(0, 3),
+    track: { source: e.source, signal: sig, h: 20, n: e.n, stock_n: e.stock_n, win: e.win, avg: e.avg, base_win: e.base_win, base_avg: e.base_avg, text },
+    close: r.close, sma50: r.sma50, sma200: r.sma200, rsi14: r.rsi14, score: r.score, rs3m: r.rs3m };
+}
+const breadthLine = `Market context ([[breadth|breadth]]): ${market.breadth.pct_above_50.toFixed(0)}% of S&P 500 stocks are above their [[50-day-average|50-day average]].`;
+const replayDates = []; for (let i = L - 5; i >= 300; i -= 5) replayDates.unshift(days[i]);
+const blk = (n, avg, base, spy) => ({ n, avg, win: 54.1, base_avg: base, spy_avg: spy });
+const hz = (n, avg, med, base, spy, dates) => ({ n, avg, med, win: 54.3, base_avg: base, base_win: 55.6, spy_avg: spy, spy_win: 63.2, beat_spy: 48.1, dates, dates_beat_base: 46.2 });
+const nDates = replayDates.length, n20 = nDates * 3 - 12;
+const trackRecord = {
+  verdict: { kind: 'same', text: 'FIXTURE NUMBERS (made up for testing). One month later the average pick had moved +1.1% and 54% of the picks were higher. The average stock over the same days moved +1.4%, with 56% higher. SPY moved +1.1%. In plain words: the picks did about the same as the average stock, so the rules have shown no real edge.' },
+  from: replayDates[0], to: replayDates[nDates - 1], step_days: 5, dates: nDates, dates_without_picks: 4, picks: nDates * 3, avg_picks: 3,
+  horizons: { 5: hz(nDates * 3, 0.29, 0.28, 0.32, 0.26, nDates - 4), 20: hz(n20, 1.13, 0.78, 1.36, 1.12, nDates - 8), 60: hz(n20 - 24, 3.49, 2.1, 3.87, 3.43, nDates - 16) },
+  by_setup: { breakout: blk(n20 - 3 * Math.floor(n20 / 4), 0.66, 0.98, 0.8), pullback: blk(Math.floor(n20 / 4), 1.27, 1.62, 1.37), trend_turn: blk(Math.floor(n20 / 4), 1.72, 1.37, 1.02), oversold: blk(Math.floor(n20 / 4), -0.4, 1.1, 0.9) },
+  by_level: { stronger: blk(n20 - 2 * Math.floor(n20 / 3), 1.76, 1.56, 1.47), some: blk(Math.floor(n20 / 3), 0.69, 1.37, 1.17), thin: blk(Math.floor(n20 / 3), 1.49, 1.26, 0.92) },
+  by_year: [...new Set(replayDates.map((x) => +x.slice(0, 4)))].sort().map((year, i) => ({ year, ...blk(40 + i, 1.2 - i, 1.1, 0.9) })),
+  recent: STOCKS.slice(0, 6).map((st, i) => ({ d: replayDates[nDates - 5 - Math.floor(i / 2)], symbol: st[0], setup: C_SETUPS[i % 4].id, r20: r2(3.1 - i * 1.7), base20: r2(0.8 - Math.floor(i / 2) * 0.5) })),
+  notes: ['FIXTURE: these track-record numbers are made up for testing the page.', 'No look-ahead: each past briefing was rebuilt from prices up to that day only.',
+    'Baseline = the average of all stocks in this app over exactly the same days. SPY = the S&P 500 fund over the same days.', 'Past results do not guarantee future results.'],
+};
+const companion = { as_of: asOf, rules_version: 1,
+  intro: `The latest scan found ${cCands.length} stock${cCands.length === 1 ? '' : 's'} with a fresh bullish setup, and ${cQualified.length} of them had enough evidence to clear the bar. ${breadthLine}`,
+  candidates: cCands.length, qualified: cQualified.length, picks: cPicks.map(describePick), rules: C_RULES, track_record: trackRecord, track_record_note: null };
+writeFileSync(join(out, 'companion.json'), JSON.stringify(companion));
+
+// A second, tiny data folder with an empty briefing (tests the "nothing to watch today" state).
+const outEmpty = `${out}-nopicks`;
+rmSync(outEmpty, { recursive: true, force: true });
+mkdirSync(outEmpty, { recursive: true });
+for (const f of ['meta.json', 'universe.json', 'snapshot.json', 'market.json', 'signal-stats.json']) copyFileSync(join(out, f), join(outEmpty, f));
+writeFileSync(join(outEmpty, 'companion.json'), JSON.stringify({ as_of: asOf, rules_version: 1,
+  intro: `The latest scan found 3 stocks with a fresh bullish setup, but none had enough evidence behind it to be worth your attention. An empty list is a normal result, not an error. ${breadthLine}`,
+  candidates: 3, qualified: 0, picks: [], rules: C_RULES, track_record: null,
+  track_record_note: 'There is not enough price history in this build to replay past briefings, so no track record is shown.' }));
+
+console.log(`fixtures written to ${out}: ${universe.length} symbols, ${N_DAYS} bars, as_of ${asOf}; companion: ${cPicks.length} picks from ${cCands.length} setups (${cPicks.map((x) => x.r.symbol + ' ' + x.pts).join(', ')})`);

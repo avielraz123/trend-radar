@@ -3,6 +3,7 @@ import { esc, fmtPrice, pctHtml, isNum, debounce, stockHref, fmtDate } from '../
 import { SIGNALS, chipHtml } from '../signals.js';
 import { trendBadge } from './overview.js';
 import { inWatchlist, toggleWatch } from '../store.js';
+import { term } from '../terms.js';
 
 const PRESETS = [
   { id: 'strong', label: 'Strong uptrends', tip: 'Stocks in a clear uptrend (price above its 50-day average, which is above the 200-day) whose momentum score is in the top 20% (80 or more).', set: { trend: 'up', score: [80, 100], sort: 'score', dir: 'desc' } },
@@ -71,7 +72,7 @@ export async function render(el, { core, query }) {
     `<button type="button" class="chip toggle ${s.dir}" data-sig="${s.id}" aria-pressed="false" title="${esc(s.what)}"><span aria-hidden="true">${dir === 'bullish' ? '▲' : '▼'}</span> ${esc(s.short.replace(/ [▲▼]$/, ''))}</button>`).join('');
 
   el.innerHTML = `
-  <div class="page-head"><div><h1>Scanner</h1><p class="muted">Every S&amp;P 500 stock on the latest trading day (${esc(fmtDate(core.snapshot.as_of))}). Filter, sort, then click a stock to see its chart. A scan is a list of ideas to look at, not a list of things to buy.</p></div></div>
+  <div class="page-head"><div><h1>Scanner</h1><p class="muted">Every ${term('sp-500', 'S&P 500')} stock on the latest ${term('trading-day', 'trading day')} (${esc(fmtDate(core.snapshot.as_of))}). Filter, sort, then click a stock to see its chart. A scan is a list of ideas to look at, not a list of things to buy.</p></div></div>
   <section class="card" aria-label="Filters">
     <div class="presets" role="group" aria-label="Quick scans"><span class="muted small">Quick scans:</span>
       ${PRESETS.map((p) => `<button type="button" class="btn small preset" data-preset="${p.id}" data-tip="${esc(p.tip)}" aria-pressed="false">${esc(p.label)}</button>`).join('')}
@@ -87,12 +88,13 @@ export async function render(el, { core, query }) {
         <fieldset class="field"><legend>Score between</legend><div class="pair"><input type="number" id="f-score0" min="0" max="100" step="1" aria-label="Score minimum"><span>and</span><input type="number" id="f-score1" min="0" max="100" step="1" aria-label="Score maximum"></div></fieldset>
         <label class="field check"><input type="checkbox" id="f-etf"><span>Include ETFs (index and sector funds)</span></label>
       </div>
-      <div class="sig-filter"><span class="field-label">Signal fired in the last 5 days <span class="muted">(any of the selected)</span></span>
+      <div class="sig-filter"><span class="field-label">${term('signal', 'Signal')} fired in the last 5 days <span class="muted">(any of the selected)</span></span>
         <div class="chips">${sigGroup('bullish')}</div><div class="chips">${sigGroup('bearish')}</div></div>
     </details>
   </section>
   <section class="card flush" aria-label="Results">
     <div class="result-bar"><span id="count" role="status" aria-live="polite"></span><span class="muted small">Click a column header to sort</span></div>
+    <p class="muted small term-key scan-key"><span>What the columns mean:</span> ${term('period-returns', '1D · 1M · 3M · 1Y')} ${term('trend', 'Trend')} ${term('momentum-score', 'Score')} ${term('rsi', 'RSI')} ${term('pct-from-high', 'From high')} ${term('signal', 'Signals')} ${term('etf', 'ETF')}</p>
     <div class="table-wrap tall"><table class="data-table" id="scan-table">
       <thead><tr><th class="star-col"><span class="sr-only">Watchlist</span></th>${COLS.map((c) => `<th scope="col" class="${c.num ? 'r' : ''}" data-col="${c.k}"${c.tip ? ` title="${esc(c.tip)}"` : ''}>${c.nosort ? esc(c.label) : `<button type="button" class="th-btn" data-sort="${c.k}">${esc(c.label)}<span class="sort-ind" aria-hidden="true"></span></button>`}</th>`).join('')}</tr></thead>
       <tbody></tbody></table></div>

@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 
 from . import indicators as ind_mod
+from .companion import build_companion
 from .download import drop_unfinished_session, get_prices
 from .indicators import HORIZONS, SIGNAL_IDS
 from .jsonio import float_list, pct, price, round_prices, write_json
@@ -380,6 +381,10 @@ def build(frames: dict[str, pd.DataFrame], universe: list[dict], out: Path,
         for sig in {x["id"] for x in rows[s]["signals"]}:
             recent_count[sig] += 1
 
+    t_comp = time.time()
+    companion = build_companion(universe, analyses, calendar, market["breadth"]["pct_above_50"])
+    companion_secs = time.time() - t_comp
+
     history_start = dstr(min(a["df"].index[0] for a in analyses.values()))
     generated_at = generated_at or datetime.now(timezone.utc)
 
@@ -402,6 +407,7 @@ def build(frames: dict[str, pd.DataFrame], universe: list[dict], out: Path,
         {"as_of": dstr(as_of), "history_start": history_start, "baseline": base, "signals": pooled,
          "recent_count": recent_count},
     )
+    size += write_json(out / "companion.json", companion)
     meta = {
         "schema_version": SCHEMA_VERSION,
         "generated_at": generated_at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -414,7 +420,7 @@ def build(frames: dict[str, pd.DataFrame], universe: list[dict], out: Path,
     }
     size += write_json(out / "meta.json", meta, pretty=True)  # written last: marks a complete build
     return {"meta": meta, "bytes": size, "stocks": len(stock_syms), "etfs": len(universe) - len(stock_syms),
-            "baseline": base}
+            "baseline": base, "companion": companion, "companion_secs": companion_secs}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -455,6 +461,12 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  universe: {meta['universe_count']} ({res['stocks']} stocks + {res['etfs']} ETFs)")
     print(f"  failed symbols ({len(meta['failed_symbols'])}): {', '.join(meta['failed_symbols']) or 'none'}")
     print(f"  pooled baseline 20d: {res['baseline']['20']}")
+    comp = res["companion"]
+    tr = comp["track_record"]
+    print(f"  companion: {len(comp['picks'])} picks from {comp['candidates']} setups "
+          f"({', '.join(p['symbol'] for p in comp['picks']) or 'none'}); "
+          f"replay: {str(tr['picks']) + ' picks on ' + str(tr['dates']) + ' dates' if tr else 'not available'}; "
+          f"{res['companion_secs']:.1f}s")
     print(f"  output: {res['bytes'] / 1e6:.1f} MB in {Path(args.out).resolve()}")
     print(f"  time: {time.time() - t0:.1f}s")
     return 0

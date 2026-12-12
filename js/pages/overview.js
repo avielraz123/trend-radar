@@ -5,6 +5,7 @@ import { sparkline, meter, lineChart } from '../charts.js';
 import { SIGNALS, signalMeta, chipHtml } from '../signals.js';
 import { getWatchlist, onStoreChange } from '../store.js';
 import * as live from '../live.js';
+import { term } from '../terms.js';
 
 const PERIODS = [['chg1d', '1D', 'today'], ['chg5d', '1W', 'over the past week'], ['chg1m', '1M', 'over the past month'], ['chg3m', '3M', 'over the past 3 months'], ['ytd', 'YTD', 'since the start of the year']];
 
@@ -58,7 +59,7 @@ function sectorBars(sectors, key, liveMap) {
 
 function moversTable(list, mode) {
   if (!list || !list.length) return '<p class="muted">No data.</p>';
-  return `<table class="mini-table"><thead><tr><th scope="col">Symbol</th><th scope="col" class="hide-xs">Name</th><th scope="col" class="r">Price</th><th scope="col" class="r">1D</th><th scope="col" class="r" title="Today's volume compared with the 20-day average">Volume</th></tr></thead><tbody>${
+  return `<table class="mini-table"><thead><tr><th scope="col">Symbol</th><th scope="col" class="hide-xs">Name</th><th scope="col" class="r">Price</th><th scope="col" class="r">1D</th><th scope="col" class="r" title="Today's volume compared with the 20-day average">${term('volume-ratio', 'Volume')}</th></tr></thead><tbody>${
     list.map((m) => `<tr><td><a class="sym" href="${stockHref(m.symbol)}">${esc(m.symbol)}</a></td><td class="hide-xs ellip">${esc(m.name)}</td><td class="r num">${fmtPrice(m.close)}</td><td class="r num">${pctHtml(m.chg1d)}</td><td class="r num ${mode === 'volume' ? 'strong' : ''}">${isNum(m.vol_ratio) ? m.vol_ratio.toFixed(1) + '×' : '–'}</td></tr>`).join('')
   }</tbody></table>`;
 }
@@ -66,7 +67,7 @@ function moversTable(list, mode) {
 function watchlistHtml(core) {
   const w = getWatchlist();
   if (!w.length) return `<p class="muted">Your watchlist is empty. Open any stock and press the ☆ star to follow it here.</p>`;
-  return `<div class="table-wrap"><table class="mini-table"><thead><tr><th scope="col">Symbol</th><th scope="col" class="hide-xs">Name</th><th scope="col" class="r">Price</th><th scope="col" class="r">1D</th><th scope="col" class="r hide-xs">1M</th><th scope="col">Trend</th><th scope="col" class="hide-xs">Signals</th></tr></thead><tbody>${
+  return `<div class="table-wrap"><table class="mini-table"><thead><tr><th scope="col">Symbol</th><th scope="col" class="hide-xs">Name</th><th scope="col" class="r">Price</th><th scope="col" class="r">1D</th><th scope="col" class="r hide-xs">1M</th><th scope="col">${term('trend', 'Trend')}</th><th scope="col" class="hide-xs">${term('signal', 'Signals')}</th></tr></thead><tbody>${
     w.map((sym) => {
       const r = core.rowBySymbol.get(sym);
       if (!r) return `<tr><td><span class="sym">${esc(sym)}</span></td><td colspan="6" class="muted">not in the current data</td></tr>`;
@@ -98,7 +99,7 @@ function signalsToday(core) {
   };
   const bull = SIGNALS.filter((s) => s.dir === 'bullish'), bear = SIGNALS.filter((s) => s.dir === 'bearish');
   const tb = bull.reduce((a, s) => a + (today.get(s.id) || 0), 0), td = bear.reduce((a, s) => a + (today.get(s.id) || 0), 0);
-  return `<p class="muted small">On the latest trading day: <b>${tb}</b> bullish and <b>${td}</b> bearish signals fired across S&amp;P 500 stocks. Click one to see which stocks.</p>
+  return `<p class="muted small">On the latest ${term('trading-day', 'trading day')}: <b>${tb}</b> ${term('bullish')} and <b>${td}</b> ${term('bearish')} ${term('signal', 'signals')} fired across ${term('sp-500', 'S&P 500')} stocks. Click one to see which stocks.</p>
     <div class="sig-cols"><div><h3 class="h-sub"><span class="chg up">▲</span> Bullish</h3>${bull.map(item).join('')}</div><div><h3 class="h-sub"><span class="chg down">▼</span> Bearish</h3>${bear.map(item).join('')}</div></div>
     <p class="small"><a href="#/signals">Do these signals actually work? See the signal check →</a></p>`;
 }
@@ -121,34 +122,35 @@ export async function render(el, { core, isCurrent }) {
 
   el.innerHTML = `
   <div class="page-head">
-    <div><h1>Market overview</h1><p class="muted">End-of-day picture as of ${esc(fmtDate(market.as_of))}. Start here to see whether the market as a whole is healthy.</p></div>
+    <div><h1>Market overview</h1><p class="muted">${term('end-of-day', 'End-of-day')} picture as of ${esc(fmtDate(market.as_of))}. Start here to see whether the market as a whole is healthy.</p></div>
     <div class="market-status" id="mkt-status">${statusHtml(approxMarketStatus(), true)}</div>
   </div>
 
+  <p class="muted small term-key"><span>On the cards below:</span> ${term('index')} ${term('etf', 'ETF')} ${term('period-returns', '1M · 3M')} ${term('ytd', 'YTD')}</p>
   <section aria-label="Major indices" class="grid cols-4" id="indices">${(market.indices || []).map(indexCard).join('')}</section>
 
   <div class="grid cols-2">
     <section class="card" aria-labelledby="h-sectors">
-      <div class="card-head"><h2 id="h-sectors">Sector performance</h2>
+      <div class="card-head"><h2 id="h-sectors">${term('sector', 'Sector')} performance</h2>
         <div class="seg" role="group" aria-label="Period">${PERIODS.map(([k, l]) => `<button type="button" data-period="${k}" aria-pressed="${k === period}">${l}</button>`).join('')}</div></div>
       <p class="muted small" id="sector-note"></p>
       <div class="sector-bars" id="sector-bars"></div>
-      <p class="muted small">Each bar is a sector fund (ETF). Money tends to rotate between sectors; leaders often keep leading for a while. Click a sector to list its stocks.</p>
+      <p class="muted small">Each bar is a sector fund (${term('etf', 'ETF')}). Money tends to ${term('sector-rotation', 'rotate between sectors')}; leaders often keep leading for a while. Click a sector to list its stocks.</p>
     </section>
 
     <section class="card" aria-labelledby="h-breadth">
-      <div class="card-head"><h2 id="h-breadth">Market breadth</h2><span class="muted small">How many stocks take part in the trend</span></div>
+      <div class="card-head"><h2 id="h-breadth">${term('breadth', 'Market breadth')}</h2><span class="muted small">How many stocks take part in the trend</span></div>
       <p class="reading">${esc(breadthReading(b))}</p>
       <div class="grid cols-2 tight">
-        <div class="tile"><div class="tile-label">Above 50-day average</div><div class="tile-val">${isNum(b.pct_above_50) ? b.pct_above_50.toFixed(0) + '%' : '–'}</div>${meter(b.pct_above_50, 'Stocks above their 50-day average')}<div class="muted small">short-term health</div></div>
-        <div class="tile"><div class="tile-label">Above 200-day average</div><div class="tile-val">${isNum(b.pct_above_200) ? b.pct_above_200.toFixed(0) + '%' : '–'}</div>${meter(b.pct_above_200, 'Stocks above their 200-day average')}<div class="muted small">long-term health</div></div>
+        <div class="tile"><div class="tile-label">Above ${term('50-day-average', '50-day average')}</div><div class="tile-val">${isNum(b.pct_above_50) ? b.pct_above_50.toFixed(0) + '%' : '–'}</div>${meter(b.pct_above_50, 'Stocks above their 50-day average')}<div class="muted small">short-term health</div></div>
+        <div class="tile"><div class="tile-label">Above ${term('200-day-average', '200-day average')}</div><div class="tile-val">${isNum(b.pct_above_200) ? b.pct_above_200.toFixed(0) + '%' : '–'}</div>${meter(b.pct_above_200, 'Stocks above their 200-day average')}<div class="muted small">long-term health</div></div>
       </div>
       <div class="legend"><span><i class="key s-a"></i>% above 50-day</span><span><i class="key s-b"></i>% above 200-day</span></div>
       <div id="breadth-chart"></div>
       <div class="adv-dec">
         <div class="ad-labels"><span class="chg up">▲ ${adv} rose</span><span class="muted">${unch} flat</span><span class="chg down">${dec} fell ▼</span></div>
         <div class="ad-bar" role="img" aria-label="${adv} stocks rose, ${dec} fell, ${unch} unchanged today"><span class="up" style="width:${adv / tot * 100}%"></span><span class="flat" style="width:${unch / tot * 100}%"></span><span class="down" style="width:${dec / tot * 100}%"></span></div>
-        <div class="ad-labels small"><span><b>${b.new_highs ?? '–'}</b> at a new 1-year high</span><span><b>${b.new_lows ?? '–'}</b> at a new 1-year low</span></div>
+        <div class="ad-labels small"><span><b>${b.new_highs ?? '–'}</b> at a new ${term('52-week-high', '1-year high')}</span><span><b>${b.new_lows ?? '–'}</b> at a new ${term('52-week-low', '1-year low')}</span></div>
       </div>
     </section>
   </div>
@@ -158,7 +160,7 @@ export async function render(el, { core, isCurrent }) {
       <div class="card-head"><h2 id="h-movers">Top movers</h2>
         <div class="seg" role="group" aria-label="Mover list">${[['gainers', '▲ Gainers'], ['losers', '▼ Losers'], ['volume', 'Unusual volume']].map(([k, l]) => `<button type="button" data-mover="${k}" aria-pressed="${k === moverTab}">${l}</button>`).join('')}</div></div>
       <div class="table-wrap" id="movers"></div>
-      <p class="muted small">Big one-day moves are usually news-driven (earnings, forecasts). A big move alone is not a trend.</p>
+      <p class="muted small">Big one-day moves are usually news-driven (${term('earnings')}, forecasts). A big move alone is not a trend.</p>
     </section>
     <section class="card" aria-labelledby="h-sigs">
       <div class="card-head"><h2 id="h-sigs">Signals fired</h2><a class="small" href="#/scanner">Open scanner →</a></div>
@@ -167,7 +169,7 @@ export async function render(el, { core, isCurrent }) {
   </div>
 
   <section class="card" aria-labelledby="h-watch">
-    <div class="card-head"><h2 id="h-watch">Your watchlist</h2><span class="muted small">Saved in this browser</span></div>
+    <div class="card-head"><h2 id="h-watch">Your ${term('watchlist')}</h2><span class="muted small">Saved in this browser</span></div>
     <div id="watchlist">${watchlistHtml(core)}</div>
   </section>
 

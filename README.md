@@ -12,7 +12,10 @@ and for checking whether a pattern has actually worked in the past.
 - **Stock page**: candlestick chart with moving averages, RSI, MACD and signal markers; a plain-English summary;
   how each signal did on this stock compared with buying on a random day.
 - **Signal check**: what each of the 13 signals means and whether it beat a random day across all stocks.
-- **Learn**: a beginner's guide and glossary.
+- **Companion**: a daily "stocks to watch" briefing, rule-based: 5–8 setups with why, what to watch next and what could go wrong,
+  plus the companion's own look-ahead-free track record (so far: no edge over the average stock).
+- **Learn**: a beginner's guide.
+- **Glossary**: 123 terms, searchable; underlined terms anywhere in the app open a short explanation when tapped.
 
 ## How it works
 
@@ -38,6 +41,7 @@ python -m http.server 8000                       # then open http://127.0.0.1:80
 ```sh
 .venv/Scripts/python -m pytest pipeline/tests -q     # pipeline unit tests
 .venv/Scripts/python -m pipeline.check_data data     # validate generated data
+node tests/check-glossary.mjs                        # glossary consistency
 node tests/make_fixtures.mjs                         # synthetic test data
 node tests/smoke.mjs --data=data/                    # headless browser smoke test + screenshots
 ```

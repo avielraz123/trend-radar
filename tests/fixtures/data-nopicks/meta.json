@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-12T18:08:35Z",
+  "as_of": "2026-12-11",
+  "history_start": "2023-12-18",
+  "source": "SYNTHETIC FIXTURE DATA (random walk), not real prices",
+  "universe_count": 33,
+  "signal_ids": [
+    "golden_cross",
+    "death_cross",
+    "new_52w_high",
+    "new_52w_low",
+    "rsi_oversold",
+    "rsi_overbought",
+    "macd_bull_cross",
+    "macd_bear_cross",
+    "volume_surge_up",
+    "volume_surge_down",
+    "cross_above_200",
+    "cross_below_200",
+    "pullback_bounce"
+  ],
+  "failed_symbols": []
+}
