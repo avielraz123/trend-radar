@@ -13,6 +13,8 @@ import re
 import sys
 from pathlib import Path
 
+from .earnings import BADGE_DAYS, DAYS_AHEAD, DAYS_BACK, HOURS, SOON_DAYS, upcoming, window
+
 SIGNAL_IDS = [
     "golden_cross", "death_cross", "new_52w_high", "new_52w_low", "rsi_oversold", "rsi_overbought",
     "macd_bull_cross", "macd_bear_cross", "volume_surge_up", "volume_surge_down",
@@ -32,7 +34,7 @@ TERM_IDS = {
     "golden-cross", "death-cross", "52-week-high", "52-week-low", "rsi", "overbought", "oversold", "macd", "volume",
     "volume-surge", "moving-average", "50-day-average", "200-day-average", "uptrend", "downtrend", "pullback", "breakout",
     "momentum", "momentum-score", "relative-strength", "win-rate", "baseline", "backtest", "sector", "breadth", "support",
-    "resistance", "volatility", "stop-loss", "risk-reward", "diversification",
+    "resistance", "volatility", "stop-loss", "risk-reward", "diversification", "earnings",
 }
 TERM_RE = re.compile(r"\[\[([^\]|]*)\|([^\]|]*)\]\]")
 COMPANION_SETUPS = {
@@ -44,6 +46,10 @@ COMPANION_SETUPS = {
 COMPANION_LEVELS = {"stronger": 58, "some": 48, "thin": 40}
 COMPANION_LABELS = {"stronger": "Stronger evidence", "some": "Some evidence", "thin": "Thin evidence"}
 COMPANION_MAX_PICKS, COMPANION_MAX_PER_SECTOR, COMPANION_MIN_STOCK_CASES = 8, 2, 10
+COMPANION_RULES_VERSION = 2
+COMPANION_EARNINGS_FACTOR = (f"Earnings report within {SOON_DAYS} days", -8)
+SCOREBOARD_DAYS, SCOREBOARD_SPANS = 20, ("5", "20")
+EARNINGS_KEYS = ["symbol", "date", "hour", "eps_estimate", "eps_actual", "quarter", "year"]
 
 
 class Checker:
@@ -120,13 +126,143 @@ def check_text(c: Checker, text, where: str) -> None:
     c.ok("<" not in text and ">" not in text, f"{where}: must be plain text (no HTML)")
 
 
-def check_companion(c: Checker, folder: Path, as_of: str, universe: list, snap: dict, sigstats: dict, partial: bool) -> None:
+def check_earnings(c: Checker, folder: Path, as_of: str, universe: list):
+    """data/earnings.json is optional: validated when present. Returns its content (or None)."""
+    path = folder / "earnings.json"
+    if not path.exists():
+        return None
+    doc = c.load(path)
+    if doc is None or not c.keys(doc, ["as_of", "generated_at", "source", "from", "to", "items"], "earnings"):
+        return None
+    c.ok(doc["as_of"] == as_of, "earnings.as_of != meta.as_of")
+    c.ok(isinstance(doc["generated_at"], str) and bool(TS_RE.match(doc["generated_at"])), "earnings.generated_at: bad timestamp")
+    c.ok(isinstance(doc["source"], str) and doc["source"] != "", "earnings.source empty")
+    if not (c.date(doc["from"], "earnings.from") and c.date(doc["to"], "earnings.to") and c.date(doc["as_of"], "earnings.as_of")):
+        return None
+    c.ok((doc["from"], doc["to"]) == window(doc["as_of"]),
+         f"earnings: from/to must be as_of - {DAYS_BACK} days and as_of + {DAYS_AHEAD} days")
+    if not c.ok(isinstance(doc["items"], list), "earnings.items must be a list"):
+        return None
+    stocks = {e["symbol"] for e in universe if isinstance(e, dict) and e.get("type") == "stock"}
+    prev, good = None, True
+    for i, it in enumerate(doc["items"]):
+        w = f"earnings.items[{i}] {it.get('symbol') if isinstance(it, dict) else ''}"
+        if not c.keys(it, EARNINGS_KEYS, w) or not c.date(it["date"], f"{w}.date"):
+            good = False
+            continue
+        c.ok(set(it) == set(EARNINGS_KEYS), f"{w}: unexpected keys {sorted(set(it) - set(EARNINGS_KEYS))}")
+        c.ok(it["symbol"] in stocks, f"{w}: not a stock of the universe")
+        c.ok(doc["from"] <= it["date"] <= doc["to"], f"{w}: date {it['date']} outside from/to")
+        c.ok(it["hour"] in HOURS + ("",), f"{w}.hour: {it['hour']!r}")
+        for k in ("eps_estimate", "eps_actual"):
+            c.num(it[k], f"{w}.{k}", -1e5, 1e5)
+        c.num(it["quarter"], f"{w}.quarter", 1, 4, integer=True)
+        c.num(it["year"], f"{w}.year", 2000, 2100, integer=True)
+        key = (it["date"], it["symbol"])
+        c.ok(prev is None or key > prev, f"{w}: items must be sorted by date then symbol, one per symbol and date")
+        prev = key
+    return doc if good else None
+
+
+def check_scoreboard(c: Checker, folder: Path, as_of: str, sb, uni: dict, partial: bool) -> None:
+    """companion.recent: the briefings of the last 20 trading days and their returns to date."""
+    w = "companion.recent"
+    if sb is None:
+        c.ok(partial, f"{w} is missing in a full build")
+        return
+    if not c.keys(sb, ["days", "to", "summary", "briefings", "notes"], w):
+        return
+    c.ok(sb["days"] == SCOREBOARD_DAYS and sb["to"] == as_of, f"{w}: days must be {SCOREBOARD_DAYS} and to must be as_of")
+    c.ok(isinstance(sb["notes"], list) and len(sb["notes"]) >= 3, f"{w}.notes: the caveats are missing")
+    for i, t in enumerate(sb["notes"] if isinstance(sb["notes"], list) else []):
+        check_text(c, t, f"{w}.notes[{i}]")
+    bs = sb["briefings"] if isinstance(sb["briefings"], list) else []
+    c.ok(isinstance(sb["briefings"], list) and 1 <= len(bs) <= SCOREBOARD_DAYS, f"{w}.briefings: expected 1-{SCOREBOARD_DAYS} entries")
+    if not partial:
+        c.ok(len(bs) == SCOREBOARD_DAYS, f"{w}.briefings: a full build must hold {SCOREBOARD_DAYS}")
+    files: dict = {}
+
+    def bars(sym):
+        if sym not in files:
+            path = folder / "stocks" / f"{sym}.json"
+            data = c.load(path) if path.exists() else None
+            b = (data or {}).get("bars") or {}
+            files[sym] = dict(zip(b.get("d", []), b.get("c", []))) if b else {}
+        return files[sym]
+
+    def ret_to_date(sym, d):
+        b = bars(sym)
+        return round((b[as_of] / b[d] - 1) * 100, 2) if d in b and as_of in b else None
+
+    spy_days = sorted(bars("SPY"))
+    rows = []  # (days_ago, ret, spy, base)
+    for i, b in enumerate(bs):
+        wb = f"{w}.briefings[{i}]"
+        if not c.keys(b, ["d", "days_ago", "spy", "base", "avg", "up", "down", "picks"], wb) or not c.date(b["d"], f"{wb}.d"):
+            continue
+        c.ok(b["days_ago"] == i + 1, f"{wb}.days_ago must be {i + 1} (newest first, every trading day)")
+        if len(spy_days) > i + 1:
+            c.ok(b["d"] == spy_days[-(i + 2)], f"{wb}.d={b['d']} is not the trading day {i + 1} before as_of")
+            want = ret_to_date("SPY", b["d"])
+            c.ok(b["spy"] is not None and want is not None and abs(b["spy"] - want) < 0.011, f"{wb}.spy={b['spy']}, expected {want}")
+        c.num(b["base"], f"{wb}.base", -100, 1000)
+        picks = b["picks"] if isinstance(b["picks"], list) else []
+        c.ok(isinstance(b["picks"], list) and len(picks) <= COMPANION_MAX_PICKS, f"{wb}.picks: a list of at most {COMPANION_MAX_PICKS}")
+        per_sector, rets = {}, []
+        for p in picks:
+            wp = f"{wb} {p.get('symbol') if isinstance(p, dict) else ''}"
+            if not c.keys(p, ["symbol", "setup", "level", "close", "ret"], wp):
+                continue
+            u = uni.get(p["symbol"])
+            if not c.ok(u is not None and u["type"] == "stock", f"{wp}: not a stock of the universe"):
+                continue
+            sector = u["sector"] or "Other"
+            per_sector[sector] = per_sector.get(sector, 0) + 1
+            c.ok(p["setup"] in COMPANION_SETUPS and p["level"] in COMPANION_LEVELS, f"{wp}: unknown setup/level")
+            c.num(p["ret"], f"{wp}.ret", -100, 1000)
+            day_close = bars(p["symbol"]).get(b["d"])
+            c.ok(p["close"] == day_close, f"{wp}.close={p['close']} != the close of {b['d']} ({day_close})")
+            want = ret_to_date(p["symbol"], b["d"])
+            same = p["ret"] == want if None in (p["ret"], want) else abs(p["ret"] - want) < 0.011
+            c.ok(same, f"{wp}.ret={p['ret']}, expected {want} (briefing-day close to the latest close)")
+            if p["ret"] is not None:
+                rets.append(p["ret"])
+                rows.append((b["days_ago"], p["ret"], b["spy"], b["base"]))
+        c.ok(len({p.get("symbol") for p in picks if isinstance(p, dict)}) == len(picks), f"{wb}: a symbol is listed twice")
+        c.ok(all(n <= COMPANION_MAX_PER_SECTOR for n in per_sector.values()), f"{wb}: more than {COMPANION_MAX_PER_SECTOR} picks of one sector")
+        c.ok((b["up"], b["down"]) == (sum(r > 0 for r in rets), sum(r < 0 for r in rets)), f"{wb}: up/down do not match the picks")
+        if rets:
+            c.ok(b["avg"] is not None and abs(b["avg"] - sum(rets) / len(rets)) < 0.011, f"{wb}.avg does not match the picks")
+        else:
+            c.ok(b["avg"] is None, f"{wb}.avg must be null without picks")
+    if not c.ok(isinstance(sb["summary"], dict) and list(sb["summary"]) == list(SCOREBOARD_SPANS), f"{w}.summary must hold {list(SCOREBOARD_SPANS)}"):
+        return
+    for n in SCOREBOARD_SPANS:
+        sm, ws = sb["summary"][n], f"{w}.summary.{n}"
+        if not c.keys(sm, ["briefings", "briefings_without_picks", "picks", "up", "down", "avg", "spy_avg", "base_avg"], ws):
+            continue
+        part = [r for r in rows if r[0] <= int(n) and r[2] is not None and r[3] is not None]
+        c.ok(sm["briefings"] == sum(1 for b in bs if isinstance(b, dict) and b.get("days_ago", 99) <= int(n)), f"{ws}.briefings does not match the list")
+        c.ok((sm["picks"], sm["up"], sm["down"]) == (len(part), sum(r[1] > 0 for r in part), sum(r[1] < 0 for r in part)),
+             f"{ws}: picks/up/down do not match the briefings")
+        for k, col in (("avg", 1), ("spy_avg", 2), ("base_avg", 3)):
+            if part:
+                want = sum(r[col] for r in part) / len(part)
+                c.ok(sm[k] is not None and abs(sm[k] - want) < 0.011, f"{ws}.{k}={sm[k]}, expected {want:.2f}")
+            else:
+                c.ok(sm[k] is None, f"{ws}.{k} must be null without picks")
+
+
+def check_companion(c: Checker, folder: Path, as_of: str, universe: list, snap: dict, sigstats: dict, partial: bool,
+                    earnings: dict | None = None) -> None:
     comp = c.load(folder / "companion.json")
-    if comp is None or not c.keys(comp, ["as_of", "rules_version", "intro", "candidates", "qualified", "picks", "rules",
-                                         "track_record", "track_record_note"], "companion"):
+    if comp is None or not c.keys(comp, ["as_of", "rules_version", "earnings_checked", "intro", "candidates", "qualified", "picks",
+                                         "rules", "recent", "track_record", "track_record_note"], "companion"):
         return
     c.ok(comp["as_of"] == as_of, "companion.as_of != meta.as_of")
-    c.ok(comp["rules_version"] == 1, "companion.rules_version must be 1")
+    c.ok(comp["rules_version"] == COMPANION_RULES_VERSION, f"companion.rules_version must be {COMPANION_RULES_VERSION}")
+    c.ok(comp["earnings_checked"] is (earnings is not None), "companion.earnings_checked must say whether earnings.json exists")
+    earn_next = upcoming(earnings, as_of, BADGE_DAYS) if earnings else {}
     check_text(c, comp["intro"], "companion.intro")
     picks = comp["picks"] if isinstance(comp["picks"], list) else []
     c.ok(isinstance(comp["picks"], list), "companion.picks must be a list")
@@ -155,7 +291,7 @@ def check_companion(c: Checker, folder: Path, as_of: str, universe: list, snap: 
     for i, p in enumerate(picks):
         w = f"companion.picks[{i}] {p.get('symbol') if isinstance(p, dict) else ''}"
         if not c.keys(p, ["symbol", "name", "sector", "setup", "setup_label", "risk", "signal", "days_ago", "evidence", "headline",
-                          "why", "watch", "risks", "track", "close", "sma50", "sma200", "rsi14", "score", "rs3m"], w):
+                          "why", "watch", "risks", "track", "close", "sma50", "sma200", "rsi14", "score", "rs3m", "earnings"], w):
             continue
         sym = p["symbol"]
         u = uni.get(sym)
@@ -201,6 +337,16 @@ def check_companion(c: Checker, folder: Path, as_of: str, universe: list, snap: 
                 check_text(c, t, f"{w}.{k}[{j}]")
         if p["setup"] in ("breakout", "pullback") and row:
             c.ok(row["trend"] == "up", f"{w}: setup {p['setup']} needs an uptrend")
+        # earnings: the next report within 14 days (from earnings.json); within 7 days = penalty + risk bullet
+        nxt = earn_next.get(sym)
+        want_e = None if nxt is None else {"date": nxt["date"], "hour": nxt["hour"]}
+        c.ok(p["earnings"] == want_e, f"{w}.earnings={p['earnings']} but earnings.json says {want_e}")
+        soon = nxt is not None and nxt["days"] <= SOON_DAYS
+        fs = ev.get("factors") if isinstance(ev, dict) and isinstance(ev.get("factors"), list) else []
+        has_factor = any(isinstance(f, dict) and (f.get("label"), f.get("points")) == COMPANION_EARNINGS_FACTOR for f in fs)
+        c.ok(has_factor == soon, f"{w}: the earnings penalty must be applied exactly when a report is within {SOON_DAYS} days")
+        said = any(isinstance(t, str) and "[[earnings|earnings]]" in t for t in (p["risks"] if isinstance(p["risks"], list) else []))
+        c.ok(said == soon, f"{w}: the risks must mention an earnings report exactly when it is within {SOON_DAYS} days")
 
         tr = p["track"]
         if not c.keys(tr, ["source", "signal", "h", "n", "stock_n", "win", "avg", "base_win", "base_avg", "text"], f"{w}.track"):
@@ -232,6 +378,8 @@ def check_companion(c: Checker, folder: Path, as_of: str, universe: list, snap: 
             c.ok(same, f"{w}.track.{k}={tr[k]} != {ref} in the {tr['source']} stats")
     for sector, n in per_sector.items():
         c.ok(n <= COMPANION_MAX_PER_SECTOR, f"companion: {n} picks from sector {sector!r} (max {COMPANION_MAX_PER_SECTOR})")
+
+    check_scoreboard(c, folder, as_of, comp["recent"], uni, partial)
 
     # the companion's own track record (replay)
     tr = comp["track_record"]
@@ -477,8 +625,9 @@ def check(folder: Path, partial: bool = False, min_universe: int = 450) -> list[
             w20 = (sigstats["baseline"].get("20") or {}).get("win")
             c.ok(w20 is not None and 45 <= w20 <= 70, f"pooled baseline 20d win rate not believable: {w20}")
 
-    # ---- companion
-    check_companion(c, folder, as_of, universe, snap, sigstats, partial)
+    # ---- earnings calendar (optional file) + companion
+    earnings = check_earnings(c, folder, as_of, universe)
+    check_companion(c, folder, as_of, universe, snap, sigstats, partial, earnings)
 
     # ---- stock files
     stocks_dir = folder / "stocks"

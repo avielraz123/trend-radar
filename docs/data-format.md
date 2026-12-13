@@ -150,7 +150,7 @@ The app works fully from the files above (end-of-day). If the user saves a free 
 
 Written by `pipeline/companion.py` on every build. Rule-based (no AI, no forecast): a few S&P 500 stocks worth
 *watching* (never "buy"), each with an explanation, plus an honest replay of how the same rules did in the past.
-Stocks only (no ETFs). `rules_version` is 1; change it when a rule below changes.
+Stocks only (no ETFs). `rules_version` is 2 (1 = before the earnings penalty); change it when a rule below changes.
 
 ### Text markers
 
@@ -160,7 +160,7 @@ Texts are plain text otherwise (no HTML). Only these ids are allowed: `golden-cr
 `52-week-low`, `rsi`, `overbought`, `oversold`, `macd`, `volume`, `volume-surge`, `moving-average`, `50-day-average`,
 `200-day-average`, `uptrend`, `downtrend`, `pullback`, `breakout`, `momentum`, `momentum-score`, `relative-strength`,
 `win-rate`, `baseline`, `backtest`, `sector`, `breadth`, `support`, `resistance`, `volatility`, `stop-loss`, `risk-reward`,
-`diversification`.
+`diversification`, `earnings`.
 
 ### Picking rules (day t = `as_of`; the replay applies the same rules to past days)
 
@@ -189,6 +189,7 @@ A stock is a **candidate** when it has a close, SMA50 and SMA200 on day t and at
 | overbought | −10 if RSI14 > 75 |
 | overextended | −10 if close is more than 15 % above SMA50; −5 if more than 8 % |
 | thin history | −3 if the stock has fewer than 5 finished cases of the signal |
+| earnings | −8 ("Earnings report within 7 days") if the stock's next earnings report is 0–7 calendar days after `as_of`. Only on `as_of` and only when `earnings.json` was built (`earnings_checked`); never in a replayed briefing (see "Earnings in the companion") |
 
 Each factor is rounded to 1 decimal, the total too. A "finished case" on day t is an event whose 20-day forward return
 is already known on day t (event day + 20 bars ≤ t). On `as_of` these are exactly the `stats[signal]["20"]` numbers of
@@ -203,7 +204,7 @@ stop at 8 picks. Fewer (or zero) picks on a day with few good setups: the list i
 
 ### File format
 ```json
-{"as_of":"2026-12-11","rules_version":1,
+{"as_of":"2026-12-11","rules_version":2,"earnings_checked":true,
  "intro":"The latest scan found 23 stocks with a fresh bullish setup, and 9 of them had enough evidence ... [[breadth|breadth]] ...",
  "candidates":23,"qualified":9,
  "picks":[
@@ -219,9 +220,15 @@ stop at 8 picks. Fewer (or zero) picks on a day with few good setups: the list i
    "track":{"source":"stock","signal":"pullback_bounce","h":20,"n":16,"stock_n":16,
             "win":50.0,"avg":1.21,"base_win":51.36,"base_avg":0.63,
             "text":"After a [[pullback|pullback]] bounce, LUV was higher 1 month later in 50% of 16 cases, vs 51% on [[baseline|a random day]] ..."},
-   "close":43.74,"sma50":43.73,"sma200":42.76,"rsi14":52.1,"score":57,"rs3m":17.8}],
+   "close":43.74,"sma50":43.73,"sma200":42.76,"rsi14":52.1,"score":57,"rs3m":17.8,
+   "earnings":{"date":"2026-12-15","hour":"amc"}}],
  "rules":{"setups":[{"id":"breakout","label":"Breakout to a new high","risk":"normal","signals":["new_52w_high"],"criteria":"..."}],
           "ranking":["one sentence per ranking factor"],"limits":["one sentence per limit"]},
+ "recent":{"days":20,"to":"2026-12-11",
+   "summary":{"5":{"briefings":5,"briefings_without_picks":0,"picks":38,"up":23,"down":15,"avg":1.2,"spy_avg":0.8,"base_avg":0.9},"20":{"...":0}},
+   "briefings":[{"d":"2026-12-10","days_ago":1,"spy":0.31,"base":0.12,"avg":0.4,"up":5,"down":3,
+                 "picks":[{"symbol":"LUV","setup":"pullback","level":"some","close":43.1,"ret":1.48}]}],
+   "notes":["caveats shown on the page"]},
  "track_record":{
    "verdict":{"kind":"same","text":"One month later the average pick had moved +1.1% ..."},
    "from":"2019-12-17","to":"2026-12-04","step_days":5,"dates":351,"dates_without_picks":2,"picks":2569,"avg_picks":7.3,
@@ -244,6 +251,37 @@ stop at 8 picks. Fewer (or zero) picks on a day with few good setups: the list i
 - `intro`: one paragraph: how many setups were found and passed, the dominant setup type / sectors, and one line of market
   context from `market.json` (`breadth.pct_above_50`).
 - `rules`: the texts of the "How the companion picks" box (same content as the tables above, in plain words).
+- `earnings_checked`: `true` when this build had an earnings calendar (`earnings.json` exists), else `false`.
+- `picks[].earnings`: `{date, hour}` of the stock's next earnings report when it is 0–14 calendar days after `as_of`,
+  else `null` (always `null` when `earnings_checked` is `false`). Same `date` / `hour` as the item in `earnings.json`.
+
+### Earnings in the companion
+
+- "Next report" of a stock = its first item in `earnings.json` with `date` ≥ `as_of`; an item dated `as_of` itself only counts
+  when its `hour` is `"amc"` or `""` (a report from before or during that session is already in the closing price).
+- 0–14 calendar days after `as_of`: the pick carries `earnings` (the page shows the date as a badge).
+- 0–7 calendar days after `as_of`: also the −8 points factor "Earnings report within 7 days" (it can lower the evidence level,
+  move the stock down the list, or drop it below 40 points), one extra entry in `risks`
+  ("Reports [[earnings|earnings]] on Tue, Dec 15 after the close: stocks often move sharply on earnings, in either direction, ..."),
+  placed right after the setup's own risk, and a sentence in `intro`. `hour` words: `bmo` "before the market opens",
+  `amc` "after the close", `dmh` "during market hours", `""` nothing.
+- Earnings dates are not available for past days. `recent` and `track_record` therefore replay the rules WITHOUT the earnings
+  factor, for every day. A replayed briefing can differ slightly from the one that was shown on that day.
+
+### `recent` (scoreboard: how the briefings of the last 20 trading days are doing)
+
+- The picking rules (without earnings) are replayed for each of the 20 trading days before `as_of` (`days_ago` 1 … 20; `as_of`
+  itself is left out because its return would be 0), with the same no-look-ahead guarantee as `track_record`.
+  `briefings` is newest first and holds every trading day, also the days without picks (`picks: []`, `avg: null`).
+- Per pick: `close` = its close on the briefing day `d`, `ret` = % change from that close to the latest close (`as_of`);
+  `null` only if the stock has no bar on `as_of`. Picks are in briefing order (best first).
+- Per briefing: `spy` = SPY over the same span, `base` = the average of all stocks that had an SMA200 on day `d` over the same
+  span ("the average stock"), `avg` = mean `ret` of its picks, `up` / `down` = picks with `ret` > 0 / < 0.
+- `summary["5"]` / `summary["20"]`: the briefings with `days_ago` ≤ 5 / ≤ 20 pooled (a stock that was on several briefings
+  counts once per briefing): `briefings`, `briefings_without_picks`, `picks` (with a `ret`), `up`, `down`, `avg` (mean `ret`),
+  `spy_avg` and `base_avg` (each pick's briefing `spy` / `base`, averaged over the picks). The averages are `null` without picks.
+- `notes`: the caveats shown on the page (short spans are mostly noise; overlapping picks; no earnings data in replays).
+- `recent` is `null` only when the build has fewer than 2 trading days or no stocks. A small build may hold fewer than 20 briefings.
 
 ### `track_record` (replay of past briefings, no look-ahead)
 
@@ -266,3 +304,26 @@ stop at 8 picks. Fewer (or zero) picks on a day with few good setups: the list i
   trading costs, and past results do not guarantee future results.
 - `track_record` is `null` (and `track_record_note` explains why) when there are fewer than 20 replay days or 30 replayed picks,
   e.g. in a small `--symbols` build. A full build must have one.
+
+## Earnings calendar (schema_version 1)
+
+### `data/earnings.json` (optional; written only when the pipeline has a Finnhub key in env `FINNHUB_KEY`)
+Upcoming and very recent earnings reports for universe stocks, from Finnhub `/calendar/earnings` (one call covering
+7 days back to 45 days ahead of as_of; written by `pipeline/earnings.py`):
+```json
+{"as_of":"2026-12-11","generated_at":"2026-12-11T21:40:12Z","source":"Finnhub earnings calendar",
+ "from":"2026-12-04","to":"2027-01-25",
+ "items":[{"symbol":"AAPL","date":"2027-01-29","hour":"amc","eps_estimate":2.35,"eps_actual":null,"quarter":1,"year":2027}]}
+```
+- `hour`: `"bmo"` (before market open), `"amc"` (after market close), `"dmh"` (during market hours) or `""` (unknown).
+- Only universe stocks; sorted by date then symbol; at most one entry per symbol per date.
+- If the file is missing (no key in CI), the browser builds the same shape itself from the user's own Finnhub key
+  (js/earnings.js), cached in localStorage for 12 hours. With neither, earnings features show "not available".
+- "Earnings soon" = a report within the next 7 calendar days (counting today).
+- `from` = as_of − 7 calendar days, `to` = as_of + 45 calendar days; every item's `date` lies inside. `eps_estimate` / `eps_actual`
+  are numbers (4 decimals) or `null`; `quarter` (1–4) and `year` are the company's fiscal period, or `null`.
+- Pipeline behaviour: the key is read from env `FINNHUB_KEY` and sent in the `X-Finnhub-Token` header (never in a URL, never
+  logged). One request normally covers the range; if an answer looks cut off (≥ 1,400 rows) the range is split in halves
+  (at most 40 requests). No key, an HTTP error or a network error = one log line, no `earnings.json` (an older one in the
+  output folder is deleted), and the build continues. `pipeline/check_data.py` validates the file when it exists.
+- The companion uses this file for its earnings badge, risk bullet and ranking penalty: see "Earnings in the companion".

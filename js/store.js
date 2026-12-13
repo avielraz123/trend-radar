@@ -24,3 +24,9 @@ export function applyTheme() { document.documentElement.dataset.theme = getTheme
 
 export function getKey() { return (get('tr-finnhub-key') || '').trim(); }
 export function setKey(k) { set('tr-finnhub-key', k ? k.trim() : null); emit('key'); }
+
+// Generic JSON values (alerts, saved scans, caches). `what` is the change name listeners receive.
+export function getJson(k, def = null) {
+  try { const v = JSON.parse(get(k) ?? 'null'); return v === null || v === undefined ? def : v; } catch { return def; }
+}
+export function setJson(k, v, what = null) { set(k, v === null ? null : JSON.stringify(v)); if (what) emit(what); }

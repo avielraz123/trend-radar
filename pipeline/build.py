@@ -20,6 +20,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from . import earnings as earnings_mod
 from . import indicators as ind_mod
 from .companion import build_companion
 from .download import drop_unfinished_session, get_prices
@@ -338,9 +339,12 @@ def build_market(universe, rows, analyses, calendar, as_of) -> dict:
 # ----------------------------------------------------------------------------- main build
 
 def build(frames: dict[str, pd.DataFrame], universe: list[dict], out: Path,
-          failed: list[str] | None = None, generated_at: datetime | None = None, log=print) -> dict:
+          failed: list[str] | None = None, generated_at: datetime | None = None, log=print,
+          earnings_raw: list[dict] | None = None) -> dict:
     """Compute everything from price frames (columns o,h,l,c,v) and write the output files.
-    Returns a small summary dict. Symbols without usable data are added to failed_symbols."""
+    Returns a small summary dict. Symbols without usable data are added to failed_symbols.
+    `earnings_raw`: rows of Finnhub's earnings calendar (pipeline.earnings), or None when there is
+    none: then no earnings.json is written and the companion ignores earnings."""
     failed = list(failed or [])
     if "SPY" not in frames:
         raise RuntimeError("SPY has no data: cannot build (it is the market calendar and benchmark)")
@@ -381,12 +385,13 @@ def build(frames: dict[str, pd.DataFrame], universe: list[dict], out: Path,
         for sig in {x["id"] for x in rows[s]["signals"]}:
             recent_count[sig] += 1
 
-    t_comp = time.time()
-    companion = build_companion(universe, analyses, calendar, market["breadth"]["pct_above_50"])
-    companion_secs = time.time() - t_comp
-
     history_start = dstr(min(a["df"].index[0] for a in analyses.values()))
     generated_at = generated_at or datetime.now(timezone.utc)
+    earnings = None if earnings_raw is None else earnings_mod.make_doc(earnings_raw, universe, dstr(as_of), generated_at)
+
+    t_comp = time.time()
+    companion = build_companion(universe, analyses, calendar, market["breadth"]["pct_above_50"], earnings=earnings)
+    companion_secs = time.time() - t_comp
 
     out.mkdir(parents=True, exist_ok=True)
     stocks_dir = out / "stocks"
@@ -408,6 +413,10 @@ def build(frames: dict[str, pd.DataFrame], universe: list[dict], out: Path,
          "recent_count": recent_count},
     )
     size += write_json(out / "companion.json", companion)
+    if earnings is not None:
+        size += write_json(out / "earnings.json", earnings)
+    else:  # never leave a calendar of an older build behind
+        (out / "earnings.json").unlink(missing_ok=True)
     meta = {
         "schema_version": SCHEMA_VERSION,
         "generated_at": generated_at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -420,7 +429,7 @@ def build(frames: dict[str, pd.DataFrame], universe: list[dict], out: Path,
     }
     size += write_json(out / "meta.json", meta, pretty=True)  # written last: marks a complete build
     return {"meta": meta, "bytes": size, "stocks": len(stock_syms), "etfs": len(universe) - len(stock_syms),
-            "baseline": base, "companion": companion, "companion_secs": companion_secs}
+            "baseline": base, "companion": companion, "companion_secs": companion_secs, "earnings": earnings}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -454,7 +463,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     print("[3/3] compute + write")
-    res = build(frames, universe, Path(args.out), failed=missing)
+    # Optional earnings calendar (needs FINNHUB_KEY). It can never fail the build: no key or a failed request = skipped.
+    earnings_raw = earnings_mod.load_from_env(dstr(frames["SPY"].index[-1]))
+    res = build(frames, universe, Path(args.out), failed=missing, earnings_raw=earnings_raw)
     meta = res["meta"]
     print("\nDone.")
     print(f"  as_of {meta['as_of']}, history from {meta['history_start']}")
@@ -467,6 +478,16 @@ def main(argv: list[str] | None = None) -> int:
           f"({', '.join(p['symbol'] for p in comp['picks']) or 'none'}); "
           f"replay: {str(tr['picks']) + ' picks on ' + str(tr['dates']) + ' dates' if tr else 'not available'}; "
           f"{res['companion_secs']:.1f}s")
+    sb = (comp.get("recent") or {}).get("summary", {})
+    for n, b in sb.items():
+        if b["picks"]:
+            print(f"  scoreboard, last {n} briefings: {b['up']} of {b['picks']} picks up, avg {b['avg']}% "
+                  f"(SPY {b['spy_avg']}%, average stock {b['base_avg']}%)")
+    earn = res["earnings"]
+    if earn is not None:
+        soon = [p["symbol"] for p in comp["picks"] if p["earnings"]]
+        print(f"  earnings: {len(earn['items'])} reports of {len({i['symbol'] for i in earn['items']})} universe stocks "
+              f"from {earn['from']} to {earn['to']}; picks with a report in the next {earnings_mod.BADGE_DAYS} days: {', '.join(soon) or 'none'}")
     print(f"  output: {res['bytes'] / 1e6:.1f} MB in {Path(args.out).resolve()}")
     print(f"  time: {time.time() - t0:.1f}s")
     return 0

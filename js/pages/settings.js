@@ -1,7 +1,9 @@
-// Settings: Finnhub key, theme, watchlist.
+// Settings: Finnhub key, notifications, theme, watchlist.
 import { esc } from '../util.js';
 import { getKey, setKey, getTheme, setTheme, getWatchlist, clearWatchlist, onStoreChange } from '../store.js';
 import * as live from '../live.js';
+import { notifyPanelHtml, wireNotifyPanel } from './alerts.js';
+import { getRules } from '../alerts.js';
 
 export async function render(el) {
   const key = getKey();
@@ -10,7 +12,7 @@ export async function render(el) {
 
   <section class="card" aria-labelledby="h-live">
     <h2 id="h-live">Live data (optional)</h2>
-    <p>Trend Radar works fully without this, using prices from the end of the last trading day. With a free Finnhub key it also shows <b>live prices</b>, the real market open/closed status and <b>news</b>.</p>
+    <p>Trend Radar works fully without this, using prices from the end of the last trading day. With a free Finnhub key it also shows <b>live prices</b>, the real market open/closed status, <b>news</b>, earnings dates (when the daily data has none) and live checks of your price alerts.</p>
     <ol class="steps">
       <li>Go to <a href="https://finnhub.io/register" target="_blank" rel="noopener noreferrer">finnhub.io</a> and sign up (free, no credit card).</li>
       <li>After signing in, open the <a href="https://finnhub.io/dashboard" target="_blank" rel="noopener noreferrer">dashboard</a>.</li>
@@ -28,6 +30,12 @@ export async function render(el) {
     <p id="key-msg" class="form-msg" role="status" aria-live="polite"></p>
     <p class="muted small">🔒 The key stays in this browser only (localStorage). It is sent to finnhub.io when asking for live data and nowhere else. It is not part of the website's files and is never uploaded. On a shared computer, remove it when you are done.</p>
     <p class="muted small">Free-plan limits: 60 requests per minute and live trades for up to 50 symbols. Trend Radar stays below both. Live prices from the free plan can differ slightly from the official close.</p>
+  </section>
+
+  <section class="card" aria-labelledby="h-notif" id="notifications">
+    <h2 id="h-notif">Notifications</h2>
+    <p>You have <b>${getRules().length}</b> alert${getRules().length === 1 ? '' : 's'} set up. <a href="#/alerts">Manage alerts →</a></p>
+    ${notifyPanelHtml()}
   </section>
 
   <section class="card" aria-labelledby="h-theme">
@@ -89,5 +97,7 @@ export async function render(el) {
     if (!armed) { armed = true; e.currentTarget.textContent = 'Press again to confirm'; setTimeout(() => { armed = false; const b = $('#wl-clear'); if (b) b.textContent = 'Clear watchlist'; }, 4000); return; }
     armed = false; clearWatchlist(); e.currentTarget.textContent = 'Clear watchlist'; $('#wl-msg').textContent = 'Watchlist cleared.';
   });
-  return onStoreChange((w) => { if (w === 'watchlist') wlInfo(); });
+  const offNotify = wireNotifyPanel(el);
+  const offStore = onStoreChange((w) => { if (w === 'watchlist') wlInfo(); });
+  return () => { offNotify(); offStore(); };
 }

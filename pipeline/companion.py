@@ -15,10 +15,11 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from .earnings import BADGE_DAYS, SOON_DAYS, upcoming
 from .indicators import HORIZONS
 from .jsonio import pct, price
 
-RULES_VERSION = 1
+RULES_VERSION = 2     # 2: earnings penalty on the latest briefing (when an earnings calendar is available)
 WINDOW = 5            # a setup signal must have fired in the last 5 trading days (days_ago 0..4)
 H_EDGE = 20           # horizon of the "historical edge" numbers (about 1 month)
 MIN_STOCK_CASES = 10  # the stock's own record is used when it has at least this many finished cases
@@ -29,6 +30,9 @@ LEVELS = (("stronger", "Stronger evidence", 58), ("some", "Some evidence", 48), 
 REPLAY_WARMUP = 756   # trading days of history before the first replay date (about 3 years)
 REPLAY_STEP = 5       # replay one briefing every 5 trading days: each signal is looked at once
 RECENT_REPLAY = 12
+EARNINGS_PENALTY = -8  # points, when the stock reports earnings within SOON_DAYS calendar days (latest briefing only)
+SCOREBOARD_DAYS = 20   # "recent": the briefings of the last 20 trading days before as_of
+SCOREBOARD_SPANS = (5, 20)
 
 SETUP_SIGNALS = ("new_52w_high", "pullback_bounce", "golden_cross", "cross_above_200", "macd_bull_cross", "rsi_oversold")
 CONFIRM_SIGNAL = "volume_surge_up"
@@ -67,6 +71,9 @@ RANKING = [
     "[[sector|Sector]]: +5 if at least 60% of the stocks in its sector are above their 50-day average, −5 if fewer than 40% are.",
     "Overextension penalties: −10 if [[rsi|RSI]] is above 75 ([[overbought|overbought]]); −5 if the price is more than 8% above its 50-day average, −10 if more than 15%.",
     "Thin history: −3 if the stock itself has fewer than 5 finished cases of this signal.",
+    f"[[earnings|Earnings]] risk: −{abs(EARNINGS_PENALTY)} if the company reports earnings within the next {SOON_DAYS} days, because the report can "
+    "overturn any chart setup overnight. This applies only to the latest briefing and only when the earnings calendar is available; "
+    "the replays of past briefings have no earnings dates, so they never include it.",
 ]
 LIMITS = [
     f"Only S&P 500 stocks with at least 200 days of price history. A setup needs at least {MIN_POINTS} points to be shown.",
@@ -107,6 +114,15 @@ def clamp(v: float, lo: float, hi: float) -> float:
 def short_date(ts) -> str:
     ts = pd.Timestamp(ts)
     return f"{ts.strftime('%b')} {ts.day}"
+
+
+def weekday_date(d: str) -> str:
+    """'2026-12-15' -> 'Tue, Dec 15'"""
+    ts = pd.Timestamp(d)
+    return f"{ts.strftime('%a')}, {ts.strftime('%b')} {ts.day}"
+
+
+EARNINGS_HOUR = {"bmo": " before the market opens", "amc": " after the close", "dmh": " during market hours", "": ""}
 
 
 def plural(n: int, word: str) -> str:
@@ -210,6 +226,7 @@ class Panel:
             mean = np.nansum(stack, axis=0) / np.where(valid > 0, valid, np.nan)
         self.score = np.round(mean * 100.0)
         spy_close = analyses["SPY"]["df"]["c"].reindex(calendar)
+        self.spy_c = spy_close.to_numpy(dtype=float)
         spy_3m = ((spy_close / spy_close.shift(63) - 1.0) * 100.0).to_numpy()
         self.rs3m = chg3m - spy_3m[:, None]
         self.spy_fwd = {h: analyses["SPY"]["fwd"][h].reindex(calendar).to_numpy(dtype=float) for h in HORIZONS}
@@ -255,8 +272,10 @@ class Panel:
 
     # ------------------------------------------------------------------ the rules
 
-    def candidates(self, t: int) -> list[dict]:
-        """Every stock with a qualifying setup on day t (one entry per stock: its best setup)."""
+    def candidates(self, t: int, earnings: dict | None = None) -> list[dict]:
+        """Every stock with a qualifying setup on day t (one entry per stock: its best setup).
+        `earnings` (symbol -> {"date", "hour", "days"}, the next report) is only given for the
+        latest day; the replays of past days never have it."""
         lo = max(0, t - WINDOW + 1)
         win = {g: self.ev[g][lo:t + 1] for g in self.ev}
         fired = np.zeros(self.N, dtype=bool)
@@ -296,13 +315,13 @@ class Panel:
             vol_fired = ago(CONFIRM_SIGNAL) is not None
             best = None
             for setup, sig, d in options:
-                cand = self._score(t, j, setup, sig, d, trend, vol_fired)
+                cand = self._score(t, j, setup, sig, d, trend, vol_fired, (earnings or {}).get(self.syms[j]))
                 if best is None or cand["points"] > best["points"]:
                     best = cand
             out.append(best)
         return out
 
-    def _score(self, t, j, setup, sig, d, trend, vol_fired) -> dict:
+    def _score(self, t, j, setup, sig, d, trend, vol_fired, earn=None) -> dict:
         c, s50, s200 = self.c[t, j], self.sma50[t, j], self.sma200[t, j]
         rsi, score, rs = self.rsi[t, j], self.score[t, j], self.rs3m[t, j]
         ext50 = (c / s50 - 1.0) * 100.0
@@ -344,6 +363,8 @@ class Panel:
             f.append(("Stretched above its 50-day average", -5))
         if e["stock_n"] < 5:
             f.append(("Very few past cases on this stock", -3))
+        if earn is not None and earn["days"] <= SOON_DAYS:
+            f.append((f"Earnings report within {SOON_DAYS} days", EARNINGS_PENALTY))
         points = round(sum(p for _, p in f), 1)
         level = None
         for lid, _, bar in LEVELS:
@@ -358,12 +379,12 @@ class Panel:
                 "rsi": None if np.isnan(rsi) else float(rsi), "score": None if np.isnan(score) else int(score),
                 "rs3m": None if np.isnan(rs) else float(rs), "ext50": float(ext50),
                 "sector_above50": None if np.isnan(sec) else float(sec),
-                "vol_day": None if np.isnan(vol_day) else float(vol_day), "vol_ok": bool(vol_ok)}
+                "vol_day": None if np.isnan(vol_day) else float(vol_day), "vol_ok": bool(vol_ok), "earnings": earn}
 
-    def select(self, t: int) -> tuple[list[dict], int, int]:
+    def select(self, t: int, earnings: dict | None = None) -> tuple[list[dict], int, int]:
         """The picks of day t (best first), the number of stocks with a setup, and how many of
         those reached the minimum number of points."""
-        cands = self.candidates(t)
+        cands = self.candidates(t, earnings)
         ranked = sorted((c for c in cands if c["level"] is not None), key=lambda c: (-c["points"], c["symbol"]))
         picks, per_sector = [], {}
         for c in ranked:
@@ -456,6 +477,64 @@ class Panel:
                 "Returns ignore trading costs and taxes. Past results do not guarantee future results.",
                 "The evidence level says how many boxes a setup ticks. It is not a probability of profit: check the table "
                 "by evidence level to see whether higher levels really did better.",
+            ],
+        }
+
+
+    # ------------------------------------------------------------------ scoreboard (recent briefings)
+
+    def scoreboard(self, days: int = SCOREBOARD_DAYS) -> dict | None:
+        """The briefings of the last `days` trading days before the latest one, rebuilt with the
+        same look-ahead-free rules (and without earnings dates), and what each pick has done from
+        its briefing-day close to the latest close."""
+        last = self.T - 1
+        ts = list(range(last - 1, max(last - days, 0) - 1, -1))  # newest first
+        if not ts or not self.N:
+            return None
+        briefings = []
+        for t in ts:
+            picks = self.select(t)[0]
+            with np.errstate(invalid="ignore", divide="ignore"):
+                ret_all = (self.c[last] / self.c[t] - 1.0) * 100.0
+            v = ret_all[~np.isnan(self.sma200[t]) & ~np.isnan(ret_all)]
+            rows = [{"symbol": p["symbol"], "setup": p["setup"], "level": p["level"], "close": price(p["close"]),
+                     "ret": pct(ret_all[p["j"]])} for p in picks]
+            rets = [r["ret"] for r in rows if r["ret"] is not None]
+            briefings.append({
+                "d": self.calendar[t].strftime("%Y-%m-%d"), "days_ago": last - t,
+                "spy": pct((self.spy_c[last] / self.spy_c[t] - 1.0) * 100.0),
+                "base": pct(v.mean()) if v.size else None,
+                "avg": pct(float(np.mean(rets))) if rets else None,
+                "up": sum(r > 0 for r in rets), "down": sum(r < 0 for r in rets),
+                "picks": rows,
+            })
+
+        def span(n: int) -> dict:
+            part = [b for b in briefings if b["days_ago"] <= n]
+            rows = [(r["ret"], b["spy"], b["base"]) for b in part for r in b["picks"]
+                    if r["ret"] is not None and b["spy"] is not None and b["base"] is not None]
+            rets = [r for r, _, _ in rows]
+            return {"briefings": len(part), "briefings_without_picks": sum(1 for b in part if not b["picks"]),
+                    "picks": len(rows), "up": sum(r > 0 for r in rets), "down": sum(r < 0 for r in rets),
+                    "avg": pct(float(np.mean(rets))) if rows else None,
+                    "spy_avg": pct(float(np.mean([x for _, x, _ in rows]))) if rows else None,
+                    "base_avg": pct(float(np.mean([x for _, _, x in rows]))) if rows else None}
+
+        return {
+            "days": days,
+            "to": self.calendar[last].strftime("%Y-%m-%d"),
+            "summary": {str(n): span(n) for n in SCOREBOARD_SPANS},
+            "briefings": briefings,
+            "notes": [
+                "Each return runs from the closing price on the briefing day to the latest close, so the newest briefings have had "
+                "only a day or two to move. SPY and the average stock are measured over exactly the same days.",
+                "A few days or weeks are mostly noise: a good or bad stretch here says little about the rules. The long track "
+                "record below, over hundreds of briefings, is the better guide.",
+                "A signal stays fresh for 5 trading days, so the same stock can be on several briefings in a row. It is counted "
+                "once for each briefing it was on.",
+                "These past briefings were rebuilt from prices alone, with nothing known after their day. Earnings dates are not "
+                "available for past days, so they follow the rules without the earnings penalty and can differ slightly from the "
+                "briefing that was shown on that day.",
             ],
         }
 
@@ -608,6 +687,10 @@ def describe(panel: Panel, t: int, c: dict) -> dict:
         extra.append(f"Its sector is weak: only {c['sector_above50']:.0f}% of {c['sector']} stocks are above their 50-day average.")
     if c["edge"]["source"] == "pooled" and len(extra) < 2:
         extra.append(f"Thin history: {sym} has only {plural(c['edge']['stock_n'], 'finished case')} of this signal, so nobody knows how it usually behaves afterwards.")
+    earn = c.get("earnings")
+    if earn is not None and earn["days"] <= SOON_DAYS:
+        risks.append(f"Reports [[earnings|earnings]] on {weekday_date(earn['date'])}{EARNINGS_HOUR[earn['hour']]}: stocks often move "
+                     "sharply on earnings, in either direction, and the report can cancel a chart setup overnight.")
     risks = (risks + extra)[:3]
 
     level_label = next(lbl for lid, lbl, _ in LEVELS if lid == c["level"])
@@ -621,6 +704,7 @@ def describe(panel: Panel, t: int, c: dict) -> dict:
         "track": _track(sym, sig, c["edge"]),
         "close": price(close), "sma50": price(s50), "sma200": price(s200), "rsi14": pct(c["rsi"]),
         "score": c["score"], "rs3m": pct(c["rs3m"]),
+        "earnings": None if earn is None else {"date": earn["date"], "hour": earn["hour"]},
     }
 
 
@@ -628,7 +712,7 @@ def _join(items: list[str]) -> str:
     return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
 
 
-def intro_text(picks: list[dict], n_candidates: int, n_qualified: int, breadth50: float | None) -> str:
+def intro_text(picks: list[dict], n_candidates: int, n_qualified: int, breadth50: float | None, n_earnings_soon: int = 0) -> str:
     if not n_candidates:
         first = "The latest scan found no S&P 500 stock with a fresh bullish setup, so there is nothing to put on the list."
     elif not picks:
@@ -656,6 +740,9 @@ def intro_text(picks: list[dict], n_candidates: int, n_qualified: int, breadth50
             first += f" {_join(multi)} {'shows' if len(multi) == 1 else 'show'} up more than once."
         elif len(picks) > 1:
             first += f" They are spread over {len(by_sector)} different sectors."
+        if n_earnings_soon:
+            first += (f" {n_earnings_soon} of them {'reports' if n_earnings_soon == 1 else 'report'} [[earnings|earnings]] within "
+                      f"the next {SOON_DAYS} days, which is flagged on the card.")
     if breadth50 is None or np.isnan(breadth50):
         return first
     b = f"{breadth50:.0f}%"
@@ -676,23 +763,29 @@ def intro_text(picks: list[dict], n_candidates: int, n_qualified: int, breadth50
 # ----------------------------------------------------------------------------- entry point
 
 def build_companion(universe: list[dict], analyses: dict[str, dict], calendar: pd.DatetimeIndex,
-                    breadth50: float | None = None, warmup: int = REPLAY_WARMUP) -> dict:
-    """The content of data/companion.json. `breadth50` is market.json's breadth.pct_above_50."""
+                    breadth50: float | None = None, warmup: int = REPLAY_WARMUP, earnings: dict | None = None) -> dict:
+    """The content of data/companion.json. `breadth50` is market.json's breadth.pct_above_50;
+    `earnings` is the content of data/earnings.json (None when there is no earnings calendar)."""
     panel = Panel(universe, analyses, calendar)
     t = panel.T - 1
-    chosen, n_cand, n_qual = panel.select(t) if panel.N else ([], 0, 0)
+    as_of = calendar[-1].strftime("%Y-%m-%d")
+    earn_map = upcoming(earnings, as_of, BADGE_DAYS) if earnings else None
+    chosen, n_cand, n_qual = panel.select(t, earn_map) if panel.N else ([], 0, 0)
     picks = [describe(panel, t, c) for c in chosen]
+    n_soon = sum(1 for c in chosen if c["earnings"] is not None and c["earnings"]["days"] <= SOON_DAYS)
     if breadth50 is None and panel.N:
         breadth50 = float(panel.breadth50[t])
     track = panel.replay(warmup) if panel.N else None
     return {
-        "as_of": calendar[-1].strftime("%Y-%m-%d"),
+        "as_of": as_of,
         "rules_version": RULES_VERSION,
-        "intro": intro_text(picks, n_cand, n_qual, breadth50),
+        "earnings_checked": earnings is not None,
+        "intro": intro_text(picks, n_cand, n_qual, breadth50, n_soon),
         "candidates": n_cand,
         "qualified": n_qual,
         "picks": picks,
         "rules": {"setups": SETUPS, "ranking": RANKING, "limits": LIMITS},
+        "recent": panel.scoreboard() if panel.N else None,
         "track_record": track,
         "track_record_note": None if track else
         "There is not enough price history in this build to replay past briefings, so no track record is shown.",

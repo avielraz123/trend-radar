@@ -42,6 +42,10 @@ jobs:
       - name: Build data (S&P 500 + ETFs)
         # data/ is not committed: it is generated here on every run.
         # A non-zero exit (no SPY, or more than 10 % of symbols failed) stops the deploy.
+        # FINNHUB_KEY (optional repository secret) adds data/earnings.json. Without the secret the
+        # variable is empty and the earnings calendar is skipped; it can never fail the build.
+        env:
+          FINNHUB_KEY: ${{ secrets.FINNHUB_KEY }}
         run: python -m pipeline.build --out data
 
       - name: Sanity check the data

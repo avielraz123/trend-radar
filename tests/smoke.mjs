@@ -87,7 +87,7 @@ const PAGES = [
 ];
 
 // Extra page checks owned by feature files: tests/smoke-<name>.mjs export default (q, sample) => [pages].
-for (const f of ['companion', 'glossary']) {
+for (const f of ['companion', 'glossary', 'invest', 'alerts']) {
   const file = join(root, 'tests', `smoke-${f}.mjs`);
   if (existsSync(file)) PAGES.push(...(await import(new URL(`file:///${file.replace(/\\/g, '/')}`).href)).default(q, sample));
 }

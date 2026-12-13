@@ -244,7 +244,8 @@ const C_PHRASE = { golden_cross: 'a [[golden-cross|golden cross]]', new_52w_high
 const C_RULES = { setups: C_SETUPS,
   ranking: ['Freshness: the newer the signal, the more it counts.', 'Trend: 15 points for a full [[uptrend|uptrend]].', '[[momentum-score|Momentum score]]: up to 15 points.',
     '[[relative-strength|Relative strength]]: up to 10 points.', 'Historical edge, from −20 to +20 points: the signal\'s [[win-rate|win rate]] and average return 1 month later vs a random day.',
-    '[[volume|Volume]] confirmation: +5.', '[[sector|Sector]]: +5 if healthy, −5 if weak.', 'Overextension penalties: [[rsi|RSI]] above 75 ([[overbought|overbought]]) or far above the 50-day average.'],
+    '[[volume|Volume]] confirmation: +5.', '[[sector|Sector]]: +5 if healthy, −5 if weak.', 'Overextension penalties: [[rsi|RSI]] above 75 ([[overbought|overbought]]) or far above the 50-day average.',
+    '[[earnings|Earnings]] risk: −8 if the company reports earnings within the next 7 days. Only on the latest briefing; the replays of past briefings have no earnings dates.'],
   limits: ['Only S&P 500 stocks. A setup needs at least 40 points to be shown.', 'At most 8 picks a day and at most 2 from the same sector ([[diversification|diversification]]).',
     'On a day with few good setups the list is shorter, or empty.'] };
 
@@ -258,7 +259,7 @@ function edgeFor(sym, sig) {
   if (!ps.n) return { source: 'pooled', n: 0, stock_n: stockN, win: null, avg: null, base_win: null, base_avg: null };
   return { source: 'pooled', n: ps.n, stock_n: stockN, win: ps.win, avg: ps.avg, base_win: pooled.baseline[20].win, base_avg: pooled.baseline[20].avg };
 }
-function scoreOption(r, a, setup, sig, d) {
+function scoreOption(r, a, setup, sig, d, earn) {
   const c = r.close, s50 = a.s50[L], s200 = a.s200[L], e = edgeFor(r.symbol, sig), f = [];
   f.push([`Fresh signal (${d === 0 ? 'latest day' : `${d} trading day${d === 1 ? '' : 's'} old`})`, [15, 12, 9, 6, 3][d]]);
   if (r.trend === 'up') f.push(['Full uptrend', 15]); else if (c > s50 && c > s200) f.push(['Price above both averages', 8]); else if (c > s200) f.push(['Price above its 200-day average', 4]);
@@ -275,14 +276,16 @@ function scoreOption(r, a, setup, sig, d) {
   const ext50 = (c / s50 - 1) * 100;
   if (ext50 > 15) f.push(['Far above its 50-day average', -10]); else if (ext50 > 8) f.push(['Stretched above its 50-day average', -5]);
   if (e.stock_n < 5) f.push(['Very few past cases on this stock', -3]);
+  if (earn && earn.days <= 7) f.push(['Earnings report within 7 days', -8]);
   const pts = r1(f.reduce((x, y) => x + y[1], 0));
   const risk = C_SETUPS.find((x) => x.id === setup).risk;
   let level = pts >= 58 ? 'stronger' : pts >= 48 ? 'some' : pts >= 40 ? 'thin' : null;
   if (level === 'stronger' && !(risk === 'normal' && dWin > 0 && dAvg > 0)) level = 'some';
-  return { r, a, setup, sig, d, e, f, pts, level, risk, dWin, dAvg, ext50 };
+  return { r, a, setup, sig, d, e, f, pts, level, risk, dWin, dAvg, ext50, earn: earn || null };
 }
-const cCands = [];
-for (const r of stockRows) {
+function selectPicks(earnMap) {
+  const cCands = [];
+  for (const r of stockRows) {
   const a = all[r.symbol], c = r.close, s50 = a.s50[L], s200 = a.s200[L];
   if (s50 === null || s200 === null) continue;
   const ago = (id) => { const x = r.signals.find((y) => y.id === id); return x ? x.days_ago : null; };
@@ -295,11 +298,50 @@ for (const r of stockRows) {
   }
   if ((d = ago('rsi_oversold')) !== null && s50 > s200 && c >= s200) opts.push(['oversold', 'rsi_oversold', d]);
   if (!opts.length) continue;
-  cCands.push(opts.map(([setup, sig, dd]) => scoreOption(r, a, setup, sig, dd)).sort((x, y) => y.pts - x.pts)[0]);
+  cCands.push(opts.map(([setup, sig, dd]) => scoreOption(r, a, setup, sig, dd, earnMap?.[r.symbol])).sort((x, y) => y.pts - x.pts)[0]);
 }
 const cQualified = cCands.filter((x) => x.level).sort((x, y) => y.pts - x.pts || (x.r.symbol < y.r.symbol ? -1 : 1));
-const cPicks = []; { const perSector = {};
-  for (const x of cQualified) { const sct = x.a.info.sector; if ((perSector[sct] || 0) >= 2) continue; perSector[sct] = (perSector[sct] || 0) + 1; cPicks.push(x); if (cPicks.length === 8) break; } }
+  const cPicks = []; const perSector = {};
+  for (const x of cQualified) { const sct = x.a.info.sector; if ((perSector[sct] || 0) >= 2) continue; perSector[sct] = (perSector[sct] || 0) + 1; cPicks.push(x); if (cPicks.length === 8) break; }
+  return { cCands, cQualified, cPicks };
+}
+// ---------------------------------------------------------------------------------------------
+// earnings.json ("Earnings calendar" in docs/data-format.md). Dates are relative to TODAY so the
+// "earnings soon" features always have something to show. Made-up dates, not a real calendar.
+const todayUtc = new Date(); todayUtc.setUTCHours(0, 0, 0, 0);
+const isoPlus = (base, n) => { const d = new Date(base); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+// a weekday n calendar days from today (weekends roll forward for future dates, back for past ones)
+const weekdayFromToday = (n) => { const d = new Date(todayUtc); d.setUTCDate(d.getUTCDate() + n);
+  while (d.getUTCDay() === 0 || d.getUTCDay() === 6) d.setUTCDate(d.getUTCDate() + (n < 0 ? -1 : 1)); return d.toISOString().slice(0, 10); };
+const pickSyms = selectPicks(null).cPicks.map((x) => x.r.symbol); // the picks before any earnings penalty
+const stockSyms = STOCKS.map((s) => s[0]);
+const uniq = (a) => [...new Set(a.filter(Boolean))];
+// the first pick reports within 7 days (risk bullet + penalty), the second in 8-14 days (badge only)
+const nonPicks = stockSyms.filter((x) => !pickSyms.includes(x));
+const soonSyms = uniq([pickSyms[0], ...nonPicks.slice(0, 3)]);
+const laterSyms = uniq([pickSyms[1], ...nonPicks.slice(3, 5)]);
+const pastSym = nonPicks[5];
+const earnItem = (symbol, off, hour, est, act = null) => { const date = weekdayFromToday(off); const m = +date.slice(5, 7);
+  return { symbol, date, hour, eps_estimate: est, eps_actual: act, quarter: Math.ceil(m / 3), year: +date.slice(0, 4) }; };
+const earningsItems = [
+  earnItem(pastSym, -3, 'amc', 1.12, 1.2),
+  ...soonSyms.map((s, i) => earnItem(s, [1, 2, 3, 4][i], ['amc', 'bmo', 'dmh', ''][i], [2.35, 3.1, null, 0.84][i])),
+  ...laterSyms.map((s, i) => earnItem(s, [9, 20, 35][i], ['bmo', 'amc', ''][i], [0.72, 1.95, null][i])),
+].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.symbol < b.symbol ? -1 : 1));
+const earnings = { as_of: asOf, generated_at: new Date().toISOString().replace(/\.\d+Z$/, 'Z'), source: 'SYNTHETIC FIXTURE DATA (made-up dates), not a real earnings calendar',
+  from: isoPlus(asOf, -7), to: isoPlus(asOf, 45), items: earningsItems };
+writeFileSync(join(out, 'earnings.json'), JSON.stringify(earnings));
+
+// what the companion does with it: each stock's next report still ahead on the evening of as_of (see "Earnings in the companion")
+const earnMap = {};
+for (const it of earningsItems) { const days = Math.round((Date.parse(it.date) - Date.parse(asOf)) / 864e5);
+  if (days < 0 || days > 14 || earnMap[it.symbol] || (days === 0 && (it.hour === 'bmo' || it.hour === 'dmh'))) continue;
+  earnMap[it.symbol] = { date: it.date, hour: it.hour, days }; }
+const { cCands, cQualified, cPicks } = selectPicks(earnMap);
+const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const weekdayDate = (d) => { const x = new Date(d + 'T00:00:00Z'); return `${WD[x.getUTCDay()]}, ${MON[x.getUTCMonth()]} ${x.getUTCDate()}`; };
+const EARN_HOUR = { bmo: ' before the market opens', amc: ' after the close', dmh: ' during market hours', '': '' };
+
 function describePick(x) {
   const { r, a, setup, sig, d, e } = x, sym = r.symbol, c = r.close, s50 = r.sma50, s200 = r.sma200;
   const when = d === 0 ? 'on the latest trading day' : `${d} trading day${d === 1 ? '' : 's'} ago`;
@@ -329,6 +371,7 @@ function describePick(x) {
   }
   if (r.trend === 'up' && setup !== 'oversold') why.push(`It is in an [[uptrend|uptrend]]: the price (${money(c)}) is above its ${A50(s50)}, which is above its ${A200(s200)}.`);
   why.push(`[[momentum-score|Momentum score]] ${r.score} out of 100. Over the last 3 months it ${r.rs3m > 0 ? 'beat' : 'trailed'} the S&P 500 by ${Math.abs(r.rs3m).toFixed(1)} percentage points ([[relative-strength|relative strength]]).`);
+  if (x.earn && x.earn.days <= 7) risks.push(`Reports [[earnings|earnings]] on ${weekdayDate(x.earn.date)}${EARN_HOUR[x.earn.hour]}: stocks often move sharply on earnings, in either direction, and the report can cancel a chart setup overnight.`);
   if (r.rsi14 > 70) risks.push(`It has already run a lot: [[rsi|RSI]] is ${r.rsi14.toFixed(0)} ([[overbought|overbought]] above 70).`);
   if (e.source === 'pooled') risks.push(`Thin history: ${sym} has only ${e.stock_n} finished case${e.stock_n === 1 ? '' : 's'} of this signal.`);
   const vs = e.n ? `vs ${e.base_win.toFixed(0)}% on [[baseline|a random day]] (average move ${signedPct(e.avg)} vs ${signedPct(e.base_avg)})` : '';
@@ -339,7 +382,8 @@ function describePick(x) {
     evidence: { level: x.level, label: { stronger: 'Stronger evidence', some: 'Some evidence', thin: 'Thin evidence' }[x.level], points: x.pts, factors: x.f.map(([label, points]) => ({ label, points })) },
     headline, why: why.slice(0, 4), watch: watch.slice(0, 3), risks: risks.slice(0, 3),
     track: { source: e.source, signal: sig, h: 20, n: e.n, stock_n: e.stock_n, win: e.win, avg: e.avg, base_win: e.base_win, base_avg: e.base_avg, text },
-    close: r.close, sma50: r.sma50, sma200: r.sma200, rsi14: r.rsi14, score: r.score, rs3m: r.rs3m };
+    close: r.close, sma50: r.sma50, sma200: r.sma200, rsi14: r.rsi14, score: r.score, rs3m: r.rs3m,
+    earnings: x.earn ? { date: x.earn.date, hour: x.earn.hour } : null };
 }
 const breadthLine = `Market context ([[breadth|breadth]]): ${market.breadth.pct_above_50.toFixed(0)}% of S&P 500 stocks are above their [[50-day-average|50-day average]].`;
 const replayDates = []; for (let i = L - 5; i >= 300; i -= 5) replayDates.unshift(days[i]);
@@ -357,19 +401,40 @@ const trackRecord = {
   notes: ['FIXTURE: these track-record numbers are made up for testing the page.', 'No look-ahead: each past briefing was rebuilt from prices up to that day only.',
     'Baseline = the average of all stocks in this app over exactly the same days. SPY = the S&P 500 fund over the same days.', 'Past results do not guarantee future results.'],
 };
-const companion = { as_of: asOf, rules_version: 1,
-  intro: `The latest scan found ${cCands.length} stock${cCands.length === 1 ? '' : 's'} with a fresh bullish setup, and ${cQualified.length} of them had enough evidence to clear the bar. ${breadthLine}`,
-  candidates: cCands.length, qualified: cQualified.length, picks: cPicks.map(describePick), rules: C_RULES, track_record: trackRecord, track_record_note: null };
+// "recent" (scoreboard). The briefings are NOT a real replay here: the picks are made up, but every
+// return is computed from the fixture prices, so the numbers are consistent with the stock files.
+const retToDate = (sym, t) => r2((all[sym].bars.c[L] / all[sym].bars.c[t] - 1) * 100);
+const sbBriefings = [];
+for (let k = 1; k <= 20; k++) { const t = L - k, n = [3, 2, 0, 4, 1][k % 5];
+  const picks = Array.from({ length: n }, (_, i) => { const sym = STOCKS[(k * 3 + i * 5) % STOCKS.length][0], setup = C_SETUPS[(k + i) % 4].id;
+    let level = ['stronger', 'some', 'thin'][(k + i) % 3]; if (setup === 'oversold' && level === 'stronger') level = 'some';
+    return { symbol: sym, setup, level, close: all[sym].bars.c[t], ret: retToDate(sym, t) }; });
+  const rets = picks.map((x) => x.ret);
+  sbBriefings.push({ d: days[t], days_ago: k, spy: retToDate('SPY', t), base: r2(mean(STOCKS.map((st) => (all[st[0]].bars.c[L] / all[st[0]].bars.c[t] - 1) * 100))),
+    avg: rets.length ? r2(mean(rets)) : null, up: rets.filter((v) => v > 0).length, down: rets.filter((v) => v < 0).length, picks }); }
+const sbSpan = (n) => { const part = sbBriefings.filter((b) => b.days_ago <= n); const rows = part.flatMap((b) => b.picks.map((x) => [x.ret, b.spy, b.base]));
+  return { briefings: part.length, briefings_without_picks: part.filter((b) => !b.picks.length).length, picks: rows.length, up: rows.filter((x) => x[0] > 0).length, down: rows.filter((x) => x[0] < 0).length,
+    avg: rows.length ? r2(mean(rows.map((x) => x[0]))) : null, spy_avg: rows.length ? r2(mean(rows.map((x) => x[1]))) : null, base_avg: rows.length ? r2(mean(rows.map((x) => x[2]))) : null }; };
+const recentBoard = { days: 20, to: asOf, summary: { 5: sbSpan(5), 20: sbSpan(20) }, briefings: sbBriefings,
+  notes: ['FIXTURE: these past briefings are made up for testing the page (the returns are computed from the fixture prices).',
+    'Each return runs from the closing price on the briefing day to the latest close. SPY and the average stock are measured over exactly the same days.',
+    'A few days or weeks are mostly noise: a good or bad stretch here says little about the rules. The long track record below is the better guide.',
+    'A signal stays fresh for 5 trading days, so the same stock can be on several briefings in a row. It is counted once for each briefing it was on.',
+    'Earnings dates are not available for past days, so these past briefings follow the rules without the earnings penalty.'] };
+const nSoon = cPicks.filter((x) => x.earn && x.earn.days <= 7).length;
+const companion = { as_of: asOf, rules_version: 2, earnings_checked: true,
+  intro: `The latest scan found ${cCands.length} stock${cCands.length === 1 ? '' : 's'} with a fresh bullish setup, and ${cQualified.length} of them had enough evidence to clear the bar.${nSoon ? ` ${nSoon} of them ${nSoon === 1 ? 'reports' : 'report'} [[earnings|earnings]] within the next 7 days, which is flagged on the card.` : ''} ${breadthLine}`,
+  candidates: cCands.length, qualified: cQualified.length, picks: cPicks.map(describePick), rules: C_RULES, recent: recentBoard, track_record: trackRecord, track_record_note: null };
 writeFileSync(join(out, 'companion.json'), JSON.stringify(companion));
 
 // A second, tiny data folder with an empty briefing (tests the "nothing to watch today" state).
 const outEmpty = `${out}-nopicks`;
 rmSync(outEmpty, { recursive: true, force: true });
 mkdirSync(outEmpty, { recursive: true });
-for (const f of ['meta.json', 'universe.json', 'snapshot.json', 'market.json', 'signal-stats.json']) copyFileSync(join(out, f), join(outEmpty, f));
-writeFileSync(join(outEmpty, 'companion.json'), JSON.stringify({ as_of: asOf, rules_version: 1,
+for (const f of ['meta.json', 'universe.json', 'snapshot.json', 'market.json', 'signal-stats.json', 'earnings.json']) copyFileSync(join(out, f), join(outEmpty, f));
+writeFileSync(join(outEmpty, 'companion.json'), JSON.stringify({ as_of: asOf, rules_version: 2, earnings_checked: true,
   intro: `The latest scan found 3 stocks with a fresh bullish setup, but none had enough evidence behind it to be worth your attention. An empty list is a normal result, not an error. ${breadthLine}`,
-  candidates: 3, qualified: 0, picks: [], rules: C_RULES, track_record: null,
+  candidates: 3, qualified: 0, picks: [], rules: C_RULES, recent: null, track_record: null,
   track_record_note: 'There is not enough price history in this build to replay past briefings, so no track record is shown.' }));
 
-console.log(`fixtures written to ${out}: ${universe.length} symbols, ${N_DAYS} bars, as_of ${asOf}; companion: ${cPicks.length} picks from ${cCands.length} setups (${cPicks.map((x) => x.r.symbol + ' ' + x.pts).join(', ')})`);
+console.log(`fixtures written to ${out}: ${universe.length} symbols, ${N_DAYS} bars, as_of ${asOf}; companion: ${cPicks.length} picks from ${cCands.length} setups (${cPicks.map((x) => x.r.symbol + ' ' + x.pts).join(', ')}); earnings: ${earningsItems.length} items (soon: ${soonSyms.join(', ')}; later: ${laterSyms.join(', ')}; on picks: ${cPicks.filter((x) => x.earn).map((x) => x.r.symbol).join(', ') || 'none'})`);

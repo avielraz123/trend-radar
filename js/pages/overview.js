@@ -6,6 +6,7 @@ import { SIGNALS, signalMeta, chipHtml } from '../signals.js';
 import { getWatchlist, onStoreChange } from '../store.js';
 import * as live from '../live.js';
 import { term } from '../terms.js';
+import { getEarnings, nextOf, earningsBadgeHtml, whenText, hourText, isSoon, todayEt, NO_EARNINGS_HINT } from '../earnings.js';
 
 const PERIODS = [['chg1d', '1D', 'today'], ['chg5d', '1W', 'over the past week'], ['chg1m', '1M', 'over the past month'], ['chg3m', '3M', 'over the past 3 months'], ['ytd', 'YTD', 'since the start of the year']];
 
@@ -171,6 +172,7 @@ export async function render(el, { core, isCurrent }) {
   <section class="card" aria-labelledby="h-watch">
     <div class="card-head"><h2 id="h-watch">Your ${term('watchlist')}</h2><span class="muted small">Saved in this browser</span></div>
     <div id="watchlist">${watchlistHtml(core)}</div>
+    <div id="wl-earnings" class="upcoming-earn" hidden></div>
   </section>
 
   <section class="card" aria-labelledby="h-news" id="news-card">
@@ -236,6 +238,28 @@ export async function render(el, { core, isCurrent }) {
     pollTimer = setInterval(() => { if (isCurrent()) $('#mkt-status').innerHTML = statusHtml(approxMarketStatus(), true); }, 60_000);
   }
   cleanups.push(() => clearInterval(pollTimer));
-  cleanups.push(onStoreChange((w) => { if (w === 'watchlist') $('#watchlist').innerHTML = watchlistHtml(core); }));
+  // ----- earnings for the watchlist: a small marker in each row + a list of upcoming reports -----
+  async function paintEarnings() {
+    const box = $('#wl-earnings');
+    const wl = getWatchlist().filter((s) => core.rowBySymbol.get(s)?.type === 'stock');
+    if (!wl.length) { box.hidden = true; return; }
+    const earn = await getEarnings();
+    if (!isCurrent()) return;
+    box.hidden = false;
+    const head = `<h3 class="h-sub">Upcoming ${term('earnings')} for your watchlist</h3>`;
+    if (!earn.source) { box.innerHTML = `${head}<p class="muted small">${NO_EARNINGS_HINT}</p>`; return; }
+    const today = todayEt();
+    const next = wl.map((s) => nextOf(earn, s, today)).filter(Boolean).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.symbol.localeCompare(b.symbol)));
+    for (const it of next) {
+      const cell = el.querySelector(`#watchlist tr[data-sym="${CSS.escape(it.symbol)}"] td`);
+      if (cell && !cell.querySelector('.earn-badge')) cell.insertAdjacentHTML('beforeend', earningsBadgeHtml(it, today, { short: true }));
+    }
+    box.innerHTML = head + (next.length
+      ? `<ul class="earn-list">${next.slice(0, 10).map((it) => { const hour = hourText(it); return `<li><a class="sym" href="${stockHref(it.symbol)}">${esc(it.symbol)}</a>&nbsp;<span class="earn-badge${isSoon(it, today) ? ' soon' : ''}">${esc(fmtDate(it.date).replace(/, \d{4}$/, ''))} · ${esc(whenText(it, today))}${hour ? ` · ${esc(hour)}` : ''}</span></li>`; }).join('')}</ul>
+         <p class="muted small">Prices often jump or drop sharply right after a report, whatever the chart looked like before. <a href="#/alerts">Set an alert</a> to be reminded.</p>`
+      : '<p class="muted small">None of your watchlist stocks has a report scheduled in the next few weeks.</p>');
+  }
+  paintEarnings();
+  cleanups.push(onStoreChange((w) => { if (w === 'watchlist') { $('#watchlist').innerHTML = watchlistHtml(core); paintEarnings(); } }));
   return () => cleanups.forEach((f) => f());
 }

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const TERM_IDS = ['golden-cross', 'death-cross', '52-week-high', '52-week-low', 'rsi', 'overbought', 'oversold', 'macd', 'volume', 'volume-surge',
   'moving-average', '50-day-average', '200-day-average', 'uptrend', 'downtrend', 'pullback', 'breakout', 'momentum', 'momentum-score', 'relative-strength',
-  'win-rate', 'baseline', 'backtest', 'sector', 'breadth', 'support', 'resistance', 'volatility', 'stop-loss', 'risk-reward', 'diversification'];
+  'win-rate', 'baseline', 'backtest', 'sector', 'breadth', 'support', 'resistance', 'volatility', 'stop-loss', 'risk-reward', 'diversification', 'earnings'];
 
 export default (q) => {
   const pages = [
@@ -34,7 +34,58 @@ export default (q) => {
         if (!c.querySelector('a[href="#/scanner?sig=' + p.signal + '"]')) e.push(w + 'scanner link missing');
         if ($$('.cmp-factors tbody tr', c).length !== p.evidence.factors.length + 1) e.push(w + 'evidence breakdown incomplete');
         if (!/\\d/.test(c.querySelector('[data-f="price"]').textContent)) e.push(w + 'price missing');
-        if ((p.risk === 'higher') !== !!c.querySelector('.warn-badge')) e.push(w + 'higher-risk badge wrong'); });
+        if ((p.risk === 'higher') !== !!c.querySelector('.warn-badge')) e.push(w + 'higher-risk badge wrong');
+        // earnings: a badge with the date exactly when the pick has one; a report within 7 days is highlighted and listed as a risk
+        const badge = c.querySelector('.cmp-earn');
+        if (!!p.earnings !== !!badge) e.push(w + (p.earnings ? 'earnings badge missing' : 'earnings badge without data'));
+        if (p.earnings && badge) { const d = new Date(p.earnings.date + 'T00:00:00Z');
+          const day = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()] + ' ' + d.getUTCDate();
+          if (!badge.textContent.includes(day)) e.push(w + 'earnings badge does not show ' + day + ': ' + badge.textContent);
+          const days = Math.round((d - new Date(comp.as_of + 'T00:00:00Z')) / 864e5), past = badge.classList.contains('past');
+          if (!past && (days <= 7) !== badge.classList.contains('soon')) e.push(w + 'earnings badge highlight wrong for a report in ' + days + ' days');
+          if (!past && p.earnings.hour === 'amc' && !/after the close/.test(badge.textContent)) e.push(w + 'earnings badge does not say after the close');
+          if (days <= 7 && !$$('.cmp-list.risks li', c).some((li) => /Reports earnings on/.test(li.textContent))) e.push(w + 'earnings risk bullet missing'); }
+      });
+      const note = document.getElementById('cmp-earn-note');
+      if (comp.picks.length && !note) e.push('earnings note missing in the intro');
+      if (note && comp.earnings_checked === false && !/not available/.test(note.textContent)) e.push('missing earnings data is not explained');
+      if (!comp.earnings_checked && document.querySelector('.cmp-earn')) e.push('earnings badge shown without earnings data');
+      // scoreboard: how recent briefings did
+      const sc = document.getElementById('cmp-score');
+      if (!sc || !/Scoreboard: how recent briefings did/.test(sc.querySelector('h2')?.textContent || '')) e.push('scoreboard section missing');
+      else if (comp.recent) { const sb = comp.recent, num = (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(1) + '%';
+        for (const n of ['5', '20']) { const sm = sb.summary[n], li = sc.querySelector('.cmp-score-sum li[data-span="' + n + '"]');
+          if (n === '20' && sm.briefings <= sb.summary['5'].briefings) continue;
+          if (!li) { e.push('scoreboard summary line ' + n + ' missing'); continue; }
+          const t = li.textContent.replace(/\\s+/g, ' ');
+          if (!t.includes('Last ' + sm.briefings + ' briefing')) e.push('scoreboard line ' + n + ': briefing count missing');
+          if (sm.picks) { if (!t.includes(sm.up + ' of ' + sm.picks + ' picks are up')) e.push('scoreboard line ' + n + ': "' + sm.up + ' of ' + sm.picks + ' picks are up" missing: ' + t);
+            if (!/vs S&P 500/.test(t) || !/average stock/.test(t)) e.push('scoreboard line ' + n + ' must compare with the S&P 500 and the average stock');
+            for (const v of [sm.avg, sm.spy_avg, sm.base_avg]) if (Math.abs(v) >= 0.05 && !t.includes(num(v))) e.push('scoreboard line ' + n + ': ' + num(v) + ' not shown: ' + t);
+            if (li.querySelectorAll('.chg .arr').length !== 3) e.push('scoreboard line ' + n + ': returns need a sign and an arrow'); } }
+        const rows = $$('.cmp-brief', sc);
+        if (rows.length !== sb.briefings.length) e.push('expected ' + sb.briefings.length + ' briefing rows, got ' + rows.length);
+        if (rows.some((r) => r.open)) e.push('briefing rows must start collapsed');
+        if (rows.some((r, i) => r.dataset.d !== sb.briefings[i].d)) e.push('briefing rows not newest first');
+        const i = sb.briefings.findIndex((b) => b.picks.length > 1), b = sb.briefings[i];
+        if (b && rows[i]) { const row = rows[i]; row.querySelector('summary').click();
+          if (!row.open) e.push('a briefing row did not open on click');
+          const trs = $$('tbody tr:not(.cmp-score-ref)', row);
+          if (trs.length !== b.picks.length) e.push('opened briefing shows ' + trs.length + ' picks, expected ' + b.picks.length);
+          trs.forEach((tr, k) => { const p = b.picks[k], chg = tr.querySelector('.chg');
+            if (!tr.querySelector('a[href="#/stock/' + encodeURIComponent(p.symbol) + '"]')) e.push('scoreboard pick ' + p.symbol + ' has no stock link');
+            const want = Math.abs(p.ret) < 0.05 ? 'flat' : p.ret > 0 ? 'up' : 'down';
+            if (!chg || !chg.classList.contains(want)) e.push('scoreboard pick ' + p.symbol + ' not marked ' + want);
+            else if (want !== 'flat' && chg.querySelector('.arr')?.textContent !== (want === 'up' ? '▲' : '▼')) e.push('scoreboard pick ' + p.symbol + ' has no ▲/▼');
+            if (chg && !chg.textContent.includes(num(p.ret).replace(/^[+−]/, ''))) e.push('scoreboard pick ' + p.symbol + ' return wrong: ' + chg.textContent); });
+          if ($$('tr.cmp-score-ref', row).length !== 2) e.push('opened briefing must compare with SPY and the average stock');
+          row.querySelector('summary').click(); }
+        const empty = sb.briefings.findIndex((x) => !x.picks.length);
+        if (empty >= 0 && !/no picks/.test(rows[empty]?.querySelector('summary').textContent || '')) e.push('a briefing without picks must say so');
+        if (!/mostly noise/.test(sc.textContent) || !/long track record below/.test(sc.textContent)) e.push('scoreboard needs the honest framing (noise; see the long track record)');
+        if (!$$('.cmp-list.notes li', sc).some((li) => /earnings/i.test(li.textContent))) e.push('scoreboard must say that past briefings have no earnings data');
+        if (sc.compareDocumentPosition(document.getElementById('cmp-track')) & Node.DOCUMENT_POSITION_PRECEDING) e.push('scoreboard must come before the long track record');
+      } else if (!/not enough price history/.test(sc.textContent)) e.push('missing scoreboard is not explained');
       const text = document.querySelector('.page').textContent;
       if (text.includes('[[') || text.includes(']]')) e.push('raw [[term]] markers left in the page');
       const terms = $$('.page [data-term]');
@@ -84,6 +135,8 @@ export default (q) => {
       if (!/Nothing to watch today/.test(document.getElementById('cmp-empty')?.textContent || '')) e.push('empty state missing');
       if (!/empty list is a normal result/.test(document.querySelector('.cmp-lead')?.textContent || '')) e.push('intro missing');
       if (!/not enough price history/.test(document.getElementById('cmp-track')?.textContent || '')) e.push('missing track record not explained');
+      if (!/not enough price history/.test(document.getElementById('cmp-score')?.textContent || '')) e.push('missing scoreboard not explained');
+      if (document.querySelector('.cmp-brief, .cmp-earn')) e.push('scoreboard rows or earnings badges shown for an empty briefing');
       if (document.querySelectorAll('#cmp-rules .cmp-setups .tile').length !== 4) e.push('rules missing');
       if (!document.getElementById('cmp-disclaimer')) e.push('disclaimer missing');
       return e.join('; '); })()` });

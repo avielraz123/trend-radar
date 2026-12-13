@@ -11,6 +11,8 @@
 <link rel="stylesheet" href="css/style.css">
 <link rel="stylesheet" href="css/companion.css">
 <link rel="stylesheet" href="css/glossary.css">
+<link rel="stylesheet" href="css/invest.css">
+<link rel="stylesheet" href="css/alerts.css">
 </head>
 <body>
 <a class="skip-link" href="#app">Skip to content</a>
@@ -27,9 +29,25 @@
       <a href="#/" data-route="">Overview</a>
       <a href="#/scanner" data-route="scanner">Scanner</a>
       <a href="#/companion" data-route="companion">Companion</a>
-      <a href="#/signals" data-route="signals">Signal check</a>
-      <a href="#/learn" data-route="learn">Learn</a>
-      <a href="#/glossary" data-route="glossary">Glossary</a>
+      <a href="#/portfolio" data-route="portfolio">My investments</a>
+      <div class="nav-group" data-group="tools">
+        <button type="button" class="nav-group-btn" id="nav-tools-btn" aria-expanded="false" aria-controls="nav-tools">Tools <svg class="caret" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        <span class="nav-group-title" id="nav-tools-title">Tools</span>
+        <div class="nav-menu" id="nav-tools" role="group" aria-label="Tools">
+          <a href="#/whatif" data-route="whatif">What if<small>What an investment would be worth today</small></a>
+          <a href="#/compare" data-route="compare">Compare<small>Stocks side by side</small></a>
+          <a href="#/signals" data-route="signals">Signal check<small>Do the signals actually work?</small></a>
+        </div>
+      </div>
+      <div class="nav-group" data-group="learn">
+        <button type="button" class="nav-group-btn" id="nav-learn-btn" aria-expanded="false" aria-controls="nav-learn">Learn <svg class="caret" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        <span class="nav-group-title" id="nav-learn-title">Learn</span>
+        <div class="nav-menu" id="nav-learn" role="group" aria-label="Learn">
+          <a href="#/learn" data-route="learn">Guide<small>The basics, step by step</small></a>
+          <a href="#/glossary" data-route="glossary">Glossary<small>Every term in plain words</small></a>
+        </div>
+      </div>
+      <a href="#/alerts" data-route="alerts" class="nav-alerts">Alerts <span class="nav-count" data-alert-count hidden></span></a>
       <a href="#/settings" data-route="settings">Settings</a>
     </nav>
     <div class="search" id="search">
@@ -39,6 +57,10 @@
              role="combobox" aria-expanded="false" aria-controls="search-list" aria-autocomplete="list">
       <ul id="search-list" class="search-list" role="listbox" hidden></ul>
     </div>
+    <a class="bell" id="bell" href="#/alerts" aria-label="Alerts" title="Alerts">
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15L6 16Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M10 20.5a2 2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      <span class="bell-badge" id="bell-badge" data-alert-count aria-hidden="true" hidden></span>
+    </a>
   </div>
 </header>
 <div id="banner" class="banner" role="status" hidden></div>

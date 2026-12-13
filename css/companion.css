@@ -28,6 +28,11 @@
 .cmp-dots i { width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--text-2); display: block; }
 .cmp-dots i.on { background: var(--accent); border-color: var(--accent); }
 
+.cmp-earn { display: inline-flex; align-items: center; gap: .3rem; border-radius: 7px; padding: .16rem .6rem; font-size: .8rem; font-weight: 600; background: var(--surface-2); color: var(--text-2); border: 1px solid var(--border-strong); cursor: help; }
+.cmp-earn.soon { background: var(--warn-soft); color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); font-weight: 700; }
+.cmp-earn.past { font-style: italic; }
+.cmp-tags .warn-badge { margin-bottom: 0; }
+
 .cmp-headline { font-size: 1.08rem; font-weight: 600; line-height: 1.4; margin: 0; }
 .cmp-spark { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .8rem; background: var(--surface-2); border-radius: 10px; padding: .45rem .75rem; }
 .cmp-spark-box { height: 56px; min-width: 0; }
@@ -55,6 +60,24 @@
 .cmp-factors p { margin: 0; }
 .cmp-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: auto; padding-top: .2rem; }
 
+/* ---------- scoreboard (recent briefings) ---------- */
+.cmp-score-sum { list-style: none; margin: .5rem 0 .7rem; padding: 0; display: grid; gap: .45rem; }
+.cmp-score-sum li { background: var(--surface-2); border-radius: 10px; padding: .55rem .8rem; line-height: 1.55; max-width: 95ch; }
+.cmp-score-note { margin: 0 0 .4rem; padding: .55rem .8rem; }
+.cmp-score-note p { margin: 0; max-width: 95ch; font-size: .92rem; line-height: 1.5; }
+.cmp-briefs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .3rem 1rem; align-items: start; margin-bottom: .5rem; }
+.cmp-brief { border: 1px solid var(--border); border-radius: 9px; padding: 0 .7rem; min-width: 0; }
+.cmp-brief[open] { background: var(--surface-2); padding-bottom: .5rem; }
+.cmp-brief > summary { cursor: pointer; display: grid; grid-template-columns: 6.3rem minmax(0, 1fr) auto auto; gap: .2rem .7rem; align-items: center; padding: .45rem 0; min-height: 40px; font-size: .88rem; list-style-position: outside; }
+.cmp-brief > summary:hover .cmp-brief-date { text-decoration: underline; }
+.cmp-brief-date { font-weight: 650; white-space: nowrap; }
+.cmp-brief-n, .cmp-brief-avg, .cmp-brief-spy { white-space: nowrap; }
+.cmp-brief-avg, .cmp-brief-spy { text-align: right; font-variant-numeric: tabular-nums; }
+.cmp-brief p { margin: .2rem 0 .3rem; }
+.cmp-score-table { margin: 0; width: 100%; }
+.cmp-score-table .cmp-score-ref > * { color: var(--text-2); font-weight: 400; white-space: normal; }
+.cmp-score-table .cmp-score-ref.first > * { border-top: 1px solid var(--border-strong); }
+
 /* ---------- track record + rules ---------- */
 .cmp-verdict { margin-bottom: .7rem; }
 .cmp-verdict p { margin: 0; max-width: 95ch; line-height: 1.55; }
@@ -76,6 +99,7 @@
 
 @media (max-width: 1080px) {
   .cmp-picks { grid-template-columns: minmax(0, 1fr); }
+  .cmp-briefs { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 700px) {
   .cmp-card { padding: .85rem .85rem .8rem; gap: .6rem; }
@@ -88,4 +112,8 @@
   .cmp-spark { grid-template-columns: minmax(0, 1fr); gap: .15rem; }
   .cmp-actions .btn { flex: 1 1 auto; justify-content: center; }
   .cmp-table th, .cmp-table td { padding-left: .3rem; padding-right: .3rem; }
+  .cmp-brief { padding: 0 .55rem; }
+  .cmp-brief > summary { grid-template-columns: 5.6rem minmax(0, 1fr) auto; font-size: .85rem; gap: .15rem .5rem; }
+  .cmp-brief-spy { display: none; }
+  .cmp-score-table th, .cmp-score-table td { padding-left: .3rem; padding-right: .3rem; }
 }

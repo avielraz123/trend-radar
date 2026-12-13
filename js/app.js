@@ -1,8 +1,9 @@
-// App shell: hash router, global search, banner, footer status.
+// App shell: hash router, navigation, global search, alerts bell, banner, footer status.
 import { esc, fmtDate, daysBetween, debounce, stockHref } from './util.js';
-import { applyTheme } from './store.js';
+import { applyTheme, onStoreChange } from './store.js';
 import { loadCore, DATA_BASE } from './data.js';
 import * as live from './live.js';
+import * as alerts from './alerts.js';
 import './terms.js'; // tap-a-term pop-ups (glossary), works on any [data-term] element
 
 const ROUTES = {
@@ -11,12 +12,16 @@ const ROUTES = {
   stock: () => import('./pages/stock.js'),
   signals: () => import('./pages/signals.js'),
   companion: () => import('./pages/companion.js'),
+  portfolio: () => import('./pages/portfolio.js'),
+  whatif: () => import('./pages/whatif.js'),
+  compare: () => import('./pages/compare.js'),
+  alerts: () => import('./pages/alerts.js'),
   learn: () => import('./pages/learn.js'),
   glossary: () => import('./pages/glossary.js'),
   settings: () => import('./pages/settings.js'),
 };
-const NEEDS_DATA = new Set(['', 'scanner', 'stock', 'signals', 'companion']);
-const TITLES = { '': 'Overview', scanner: 'Scanner', signals: 'Signal check', companion: 'Companion', learn: 'Learn', glossary: 'Glossary', settings: 'Settings' };
+const NEEDS_DATA = new Set(['', 'scanner', 'stock', 'signals', 'companion', 'portfolio', 'whatif', 'compare', 'alerts']);
+const TITLES = { '': 'Overview', scanner: 'Scanner', signals: 'Signal check', companion: 'Companion', portfolio: 'My investments', whatif: 'What if', compare: 'Compare', alerts: 'Alerts', learn: 'Learn', glossary: 'Glossary', settings: 'Settings' };
 
 const app = document.getElementById('app');
 let cleanup = null;
@@ -55,11 +60,19 @@ async function route() {
   window.__trReady = false;
   if (cleanup) { try { cleanup(); } catch (e) { console.error(e); } cleanup = null; }
   const loader = ROUTES[name];
-  document.querySelectorAll('.site-nav a').forEach((a) => {
-    const on = a.dataset.route === (name === 'stock' ? 'scanner' : name) && !!loader;
+  const navName = name === 'stock' ? 'scanner' : name;
+  document.querySelectorAll('.site-nav a[data-route], #bell').forEach((a) => {
+    const on = (a.id === 'bell' ? 'alerts' : a.dataset.route) === navName && !!loader;
     a.classList.toggle('active', on);
     if (on && name !== 'stock') a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
+  // A group (Tools, Learn) is marked active when one of its pages is open.
+  document.querySelectorAll('.site-nav .nav-group').forEach((g) => {
+    const on = !!g.querySelector('a.active');
+    g.querySelector('.nav-group-btn').classList.toggle('active', on);
+    g.querySelector('.nav-group-title').classList.toggle('active', on);
+  });
+  closeGroups();
   closeNav();
   if (!loader) {
     app.innerHTML = `<div class="page"><div class="card empty-state"><h1>Page not found</h1><p>There is nothing at this address.</p><p><a class="btn" href="#/">Go to the overview</a></p></div></div>`;
@@ -103,7 +116,7 @@ async function route() {
   window.__trReady = token === renderToken;
 }
 
-// ---------- nav (mobile) ----------
+// ---------- nav: phone menu + desktop dropdown groups ----------
 const navToggle = document.getElementById('nav-toggle');
 const nav = document.getElementById('site-nav');
 function closeNav() { nav.classList.remove('open'); navToggle.setAttribute('aria-expanded', 'false'); }
@@ -111,6 +124,49 @@ navToggle.addEventListener('click', () => {
   const open = nav.classList.toggle('open');
   navToggle.setAttribute('aria-expanded', String(open));
 });
+
+// Disclosure pattern: a button with aria-expanded shows a small panel of ordinary links.
+// (On phones the panels are always visible inside the menu and the buttons are replaced by headings: see the CSS.)
+const groups = [...nav.querySelectorAll('.nav-group')];
+const groupBtn = (g) => g.querySelector('.nav-group-btn');
+const groupLinks = (g) => [...g.querySelectorAll('.nav-menu a')];
+function setGroup(g, open) { g.classList.toggle('open', open); groupBtn(g).setAttribute('aria-expanded', String(open)); }
+function closeGroups(except = null) { groups.forEach((g) => { if (g !== except) setGroup(g, false); }); }
+for (const g of groups) {
+  const btn = groupBtn(g);
+  btn.addEventListener('click', () => { const open = !g.classList.contains('open'); closeGroups(g); setGroup(g, open); });
+  g.addEventListener('keydown', (e) => {
+    const links = groupLinks(g); const i = links.indexOf(document.activeElement);
+    if (e.key === 'Escape' && g.classList.contains('open')) { e.preventDefault(); e.stopPropagation(); setGroup(g, false); btn.focus(); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); if (!g.classList.contains('open')) { closeGroups(g); setGroup(g, true); } links[Math.min(i + 1, links.length - 1)]?.focus(); }
+    else if (e.key === 'ArrowUp' && g.classList.contains('open')) { e.preventDefault(); if (i <= 0) btn.focus(); else links[i - 1].focus(); }
+    else if (e.key === 'Home' && i >= 0) { e.preventDefault(); links[0].focus(); }
+    else if (e.key === 'End' && i >= 0) { e.preventDefault(); links[links.length - 1].focus(); }
+  });
+  // Tabbing (or clicking) out of an open group closes it.
+  g.addEventListener('focusout', (e) => { if (e.relatedTarget && !g.contains(e.relatedTarget)) setGroup(g, false); });
+}
+document.addEventListener('click', (e) => {
+  const t = e.target instanceof Element ? e.target : null;
+  const inside = t?.closest('.nav-group');
+  if (t?.closest('.nav-menu a')) { closeGroups(); return; } // a link was chosen (also when it is the current page)
+  closeGroups(inside || null);
+});
+
+// ---------- alerts: bell badge + engine ----------
+function setupAlerts() {
+  const paint = () => {
+    const n = alerts.unseenCount();
+    document.querySelectorAll('[data-alert-count]').forEach((el) => { el.textContent = n > 99 ? '99+' : String(n); el.hidden = n === 0; });
+    const bell = document.getElementById('bell');
+    const label = n ? `Alerts, ${n} new` : 'Alerts';
+    bell.setAttribute('aria-label', label); bell.title = label;
+  };
+  paint();
+  onStoreChange((what) => { if (what === 'alerts') paint(); });
+  window.addEventListener('storage', (e) => { if (e.key === 'tr-alerts') paint(); }); // changed in another tab
+  loadCore().then((core) => alerts.init(core)).catch(() => {});
+}
 
 // ---------- search autocomplete ----------
 function setupSearch() {
@@ -189,5 +245,6 @@ applyTheme();
 setupSearch();
 setupFooter();
 live.init();
+setupAlerts();
 window.addEventListener('hashchange', route);
 route();

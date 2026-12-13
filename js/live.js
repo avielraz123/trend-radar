@@ -112,6 +112,15 @@ export async function marketNews() {
   return Array.isArray(a) ? a : [];
 }
 
+/**
+ * Earnings calendar between two dates ("YYYY-MM-DD"), all companies, one request.
+ * Returns Finnhub's rows: { symbol, date, hour, epsEstimate, epsActual, quarter, year, ... }. Cached for 12 hours.
+ */
+export async function earningsCalendar(from, to) {
+  const r = await request('/calendar/earnings', { from, to }, { ttl: 12 * 3600_000 });
+  return Array.isArray(r?.earningsCalendar) ? r.earningsCalendar : [];
+}
+
 /** Check a key without saving it. Resolves true, or throws a LiveError with a friendly message. */
 export async function testKey(key) {
   const q = await request('/quote', { symbol: 'SPY' }, { key: key.trim() });

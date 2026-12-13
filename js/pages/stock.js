@@ -7,6 +7,7 @@ import { trendBadge, newsHtml } from './overview.js';
 import { inWatchlist, toggleWatch, onStoreChange } from '../store.js';
 import * as live from '../live.js';
 import { term } from '../terms.js';
+import { getEarnings, nextOf, earningsBadgeHtml, isSoon, whenText, hourText, todayEt, NO_EARNINGS_HINT } from '../earnings.js';
 
 const RANGES = [['3M', 63], ['6M', 126], ['1Y', 252], ['3Y', 756], ['5Y', 1260], ['All', 0]];
 const MAJOR = ['golden_cross', 'death_cross', 'cross_above_200', 'cross_below_200'];
@@ -111,15 +112,22 @@ export async function render(el, { core, parts, isCurrent }) {
   const watched = inWatchlist(sym);
   const evCount = {}; for (const e of a.events) evCount[e.s] = (evCount[e.s] || 0) + 1;
   const defaultRange = n > 252 ? '1Y' : 'All';
+  const symQ = encodeURIComponent(sym);
 
   el.innerHTML = `
   <nav class="crumbs small" aria-label="Breadcrumb"><a href="#/scanner">Scanner</a> <span aria-hidden="true">›</span> ${esc(sym)}</nav>
   <header class="stock-head">
     <div class="sh-title">
       <h1><span class="sh-sym">${esc(sym)}</span> <span class="sh-name">${esc(name)}</span></h1>
-      <p class="muted">${isEtf ? `${term('etf', 'ETF')} (a fund that holds many stocks)` : esc([data.sector || info?.sector, data.industry || info?.industry].filter(Boolean).join(' · '))}</p>
+      <p class="muted">${isEtf ? `${term('etf', 'ETF')} (a fund that holds many stocks)` : esc([data.sector || info?.sector, data.industry || info?.industry].filter(Boolean).join(' · '))} <span id="earn-slot"></span></p>
     </div>
-    <button type="button" class="btn star-btn ${watched ? 'on' : ''}" id="star" aria-pressed="${watched}"><span aria-hidden="true">${watched ? '★' : '☆'}</span> <span id="star-text">${watched ? 'In watchlist' : 'Add to watchlist'}</span></button>
+    <div class="sh-actions" role="group" aria-label="Actions for ${esc(sym)}">
+      <button type="button" class="btn star-btn ${watched ? 'on' : ''}" id="star" aria-pressed="${watched}"><span aria-hidden="true">${watched ? '★' : '☆'}</span> <span id="star-text">${watched ? 'In watchlist' : 'Add to watchlist'}</span></button>
+      <a class="btn ghost" id="act-alert" href="#/alerts?add=${symQ}">Set alert</a>
+      <a class="btn ghost" id="act-portfolio" href="#/portfolio?add=${symQ}">Add to My investments</a>
+      <a class="btn ghost" id="act-compare" href="#/compare?s=${symQ},${sym === 'SPY' ? 'QQQ' : 'SPY'}">Compare</a>
+      <a class="btn ghost" id="act-whatif" href="#/whatif?s=${symQ}">What if I'd invested</a>
+    </div>
     <div class="sh-price">
       <span class="price num" id="px">${fmtPrice(c[L])}</span>
       <span id="px-chg" class="big-chg">${pctHtml(chg1d)}</span>
@@ -157,7 +165,7 @@ export async function render(el, { core, parts, isCurrent }) {
   </section>
 
   <div class="grid cols-2 uneven">
-    <section class="card" aria-labelledby="h-says"><h2 id="h-says">What the chart says now</h2>${describe(sym, a, row)}</section>
+    <section class="card" aria-labelledby="h-says"><h2 id="h-says">What the chart says now</h2>${describe(sym, a, row)}<p class="muted small" id="earn-hint" hidden></p></section>
     <section class="card" aria-labelledby="h-cnews"><div class="card-head"><h2 id="h-cnews">News, last 7 days</h2><span class="muted small" id="cnews-src"></span></div>
       <div id="cnews">${live.hasKey() ? '<div class="skeleton sk-line"></div><div class="skeleton sk-line"></div><div class="skeleton sk-line"></div>' : `<p class="muted">Add a free Finnhub key in <a href="#/settings">Settings</a> to see a live price and recent news for ${esc(sym)}.</p><p class="muted small">Tip: before acting on any signal, check whether news (earnings, a forecast, a lawsuit) explains the move.</p>`}</div></section>
   </div>
@@ -178,6 +186,18 @@ export async function render(el, { core, parts, isCurrent }) {
     b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on));
     b.firstElementChild.textContent = on ? '★' : '☆'; el.querySelector('#star-text').textContent = on ? 'In watchlist' : 'Add to watchlist';
   }));
+  // Earnings: a badge in the header and, when the report is close, a sentence in the summary box. Filled in when the
+  // calendar arrives (it never blocks the page). Funds do not report earnings.
+  if (!isEtf) getEarnings().then((earn) => {
+    if (!isCurrent()) return;
+    if (!earn.source) { const h = el.querySelector('#earn-hint'); h.innerHTML = NO_EARNINGS_HINT; h.hidden = false; return; }
+    const today = todayEt(), it = nextOf(earn, sym, today);
+    el.querySelector('#earn-slot').innerHTML = earningsBadgeHtml(it, today);
+    if (it && isSoon(it, today)) {
+      const hour = hourText(it, true);
+      el.querySelector('.says')?.insertAdjacentHTML('afterbegin', `<li class="neu earn-says"><span class="bullet" aria-hidden="true">!</span><span><b>${term('earnings', 'Earnings')} ${esc(whenText(it, today))}</b> (${esc(fmtDate(it.date))}${hour ? `, ${esc(hour)}` : ''}). Big moves in either direction are common around earnings, and they can override everything the chart says. Signals that fire just before a report are less reliable.</span></li>`);
+    }
+  });
   return () => p.cleanups.forEach((f) => { try { f(); } catch (e) { console.error(e); } });
 }
 

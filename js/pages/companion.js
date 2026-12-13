@@ -20,6 +20,27 @@ function longDate(d) {
   return `${WEEKDAYS[wd]}, ${fmtDate(d)}`;
 }
 
+// "2026-12-15" -> "Tue, Dec 15"
+const shortDay = (d) => longDate(d).replace(/, \d{4}$/, '');
+const dayDiff = (a, b) => Math.round((Date.UTC(+b.slice(0, 4), +b.slice(5, 7) - 1, +b.slice(8, 10)) - Date.UTC(+a.slice(0, 4), +a.slice(5, 7) - 1, +a.slice(8, 10))) / 864e5);
+const localToday = () => { const n = new Date(); return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`; };
+const EARN_HOUR = { bmo: 'before the open', amc: 'after the close', dmh: 'during market hours' };
+const EARN_SOON_DAYS = 7; // same limit as the pipeline's ranking penalty and risk bullet
+
+// The next earnings report of a pick (data: picks[].earnings = {date, hour}, within 14 days of the briefing).
+function earningsBadge(p, asOf) {
+  const e = p.earnings;
+  if (!e || typeof e.date !== 'string' || e.date.length < 10) return '';
+  const hour = EARN_HOUR[e.hour] ? ` · ${EARN_HOUR[e.hour]}` : '';
+  if (e.date < localToday()) { // the page is being read after the report date
+    return `<span class="cmp-earn past" title="This report date has passed. The price may already have reacted to it: check the news.">Earnings were due ${esc(shortDay(e.date))}</span>`;
+  }
+  const soon = dayDiff(asOf, e.date) <= EARN_SOON_DAYS;
+  const title = soon ? 'This company reports earnings within a week of this briefing. Stocks often move sharply on earnings, in either direction.'
+    : 'The next earnings report of this company. Stocks often move sharply on earnings, in either direction.';
+  return `<span class="cmp-earn ${soon ? 'soon' : ''}" title="${esc(title)}"><span aria-hidden="true">◷</span> Earnings ${esc(shortDay(e.date))}${esc(hour)}</span>`;
+}
+
 // Escape text and turn [[term-id|visible words]] into tappable glossary terms.
 const TERM = /\[\[([a-z0-9-]+)\|([^\]|]+)\]\]/g;
 export function rich(text) {
@@ -65,6 +86,7 @@ function pickCard(p, i, row, asOf) {
       <span class="cmp-tag">${esc(p.setup_label)}</span>
       ${evidenceHtml(p.evidence)}
       ${p.risk === 'higher' ? '<span class="warn-badge">Higher risk</span>' : ''}
+      ${earningsBadge(p, asOf)}
     </div>
     <p class="cmp-headline">${rich(p.headline)}</p>
     <div class="cmp-spark" data-spark="${esc(p.symbol)}"><div class="cmp-spark-box"><div class="skeleton cmp-spark-sk"></div></div><span class="muted small" data-f="spark-note">Last 6 months</span></div>
@@ -94,6 +116,44 @@ function splitTable(caption, rows, first) {
   return `<div class="table-wrap"><table class="mini-table cmp-table"><caption>${esc(caption)}</caption>
     <thead><tr><th scope="col">${esc(first)}</th><th scope="col" class="r">Picks</th><th scope="col" class="r">Avg. pick</th><th scope="col" class="r">Avg. stock</th><th scope="col" class="r hide-xs">SPY</th><th scope="col" class="r hide-xs">Picks that rose</th></tr></thead>
     <tbody>${rows.map(([label, b]) => `<tr><th scope="row">${esc(label)}</th><td class="r num">${isNum(b?.n) ? b.n.toLocaleString('en-US') : '–'}</td>${cell(b?.avg)}${cell(b?.base_avg)}${cell(b?.spy_avg).replace('class="r num"', 'class="r num hide-xs"')}${share(b?.win, 'hide-xs')}</tr>`).join('')}</tbody></table></div>`;
+}
+
+// ----- scoreboard: the briefings of the last 20 trading days and what their picks did since (data: comp.recent) -----
+const SPAN_LABEL = { 5: 'about a week', 20: 'about a month' };
+
+function summaryLine(n, b) {
+  const head = `<strong>Last ${esc(String(b.briefings))} briefing${b.briefings === 1 ? '' : 's'}</strong> <span class="muted">(${SPAN_LABEL[n] || `${n} trading days`})</span>: `;
+  if (!b.picks) return `<li data-span="${esc(n)}">${head}no picks in these briefings, so there is nothing to score.</li>`;
+  const flat = b.picks - b.up - b.down;
+  return `<li data-span="${esc(n)}">${head}<b>${b.up} of ${b.picks}</b> picks are up${flat > 0 ? ` (${b.down} down, ${flat} unchanged)` : ''}; average ${pctHtml(b.avg, 1)} vs S&amp;P 500 ${pctHtml(b.spy_avg, 1)} and the average stock ${pctHtml(b.base_avg, 1)}.</li>`;
+}
+
+function briefingHtml(b, setups) {
+  const n = (b.picks || []).length;
+  const count = n ? `${n} pick${n === 1 ? '' : 's'}, ${b.up} up` : 'no picks';
+  const body = n ? `<div class="table-wrap"><table class="mini-table cmp-score-table">
+      <thead><tr><th scope="col">Stock</th><th scope="col" class="hide-xs">Setup</th><th scope="col" class="r">Close that day</th><th scope="col" class="r">Since then</th></tr></thead>
+      <tbody>${b.picks.map((p) => `<tr><td><a class="sym" href="${stockHref(p.symbol)}">${esc(p.symbol)}</a></td><td class="hide-xs">${esc(setups[p.setup] || p.setup)}</td><td class="r num">${fmtPrice(p.close)}</td>${cell(p.ret, 1)}</tr>`).join('')}
+      <tr class="cmp-score-ref first"><th scope="row">S&amp;P 500 (SPY)</th><td class="hide-xs">same days</td><td></td>${cell(b.spy, 1)}</tr>
+      <tr class="cmp-score-ref"><th scope="row">Average stock</th><td class="hide-xs">same days</td><td></td>${cell(b.base, 1)}</tr></tbody></table></div>`
+    : `<p class="muted small">No stock passed the quality bar on that day. Over the same days the S&amp;P 500 (SPY) moved ${pctHtml(b.spy, 1)}.</p>`;
+  return `<details class="cmp-brief" data-d="${esc(b.d)}"><summary><span class="cmp-brief-date">${esc(shortDay(b.d))}</span><span class="cmp-brief-n muted">${esc(count)}</span><span class="cmp-brief-avg">${n ? `avg ${pctHtml(b.avg, 1)}` : ''}</span><span class="cmp-brief-spy muted">SPY ${pctHtml(b.spy, 1)}</span></summary>${body}</details>`;
+}
+
+function scoreHtml(comp) {
+  const sb = comp.recent;
+  if (!sb || !Array.isArray(sb.briefings) || !sb.briefings.length) {
+    return '<p class="muted">There is not enough price history in this data build to score recent briefings.</p>';
+  }
+  const setups = Object.fromEntries((comp.rules?.setups || []).map((s) => [s.id, s.label]));
+  const spans = Object.keys(sb.summary || {}).filter((n) => sb.summary[n] && (n === '5' || sb.summary[n].briefings > (sb.summary['5']?.briefings || 0)));
+  return `
+    <p class="muted small">Each pick is measured from the closing price on its briefing day to the latest close (${esc(fmtDate(comp.as_of))}). The newest briefings have had only a day or two to move.</p>
+    <ul class="cmp-score-sum">${spans.map((n) => summaryLine(n, sb.summary[n])).join('')}</ul>
+    <div class="callout cmp-score-note"><p><strong>Read this as a diary, not as proof.</strong> A few days or weeks are mostly noise: a good stretch does not show the rules work, and a bad one does not show they are broken. The long track record below, over hundreds of briefings, is the better guide.</p></div>
+    <h3 class="h-sub">Briefing by briefing (tap a date to see its picks)</h3>
+    <div class="cmp-briefs">${sb.briefings.map((b) => briefingHtml(b, setups)).join('')}</div>
+    <details class="cmp-more"><summary>How the scoreboard is worked out</summary><ul class="cmp-list notes">${(sb.notes || []).map((t) => `<li>${rich(t)}</li>`).join('')}</ul></details>`;
 }
 
 function trackHtml(comp) {
@@ -161,6 +221,9 @@ export async function render(el, { core, isCurrent }) {
   <section class="card cmp-intro" aria-label="Today in one paragraph">
     <p class="cmp-lead">${rich(comp.intro)}</p>
     <p class="muted small">These are ideas to research, not recommendations to buy. Tap any <span class="cmp-term-hint">underlined term</span> for a plain-English explanation.</p>
+    ${picks.length ? `<p class="muted small" id="cmp-earn-note">${comp.earnings_checked
+    ? 'Earnings dates: a card shows a badge when the company reports within 14 days. A report within 7 days also costs the setup points and is listed under "What could go wrong".'
+    : 'Earnings dates were not available for this briefing, so no card warns about an upcoming earnings report. Check each company\'s next earnings date yourself before acting.'}</p>` : ''}
   </section>
 
   ${picks.length ? `<div class="cmp-picks" id="cmp-picks">${picks.map((p, i) => pickCard(p, i, core.rowBySymbol.get(p.symbol), comp.as_of)).join('')}</div>`
@@ -168,6 +231,11 @@ export async function render(el, { core, isCurrent }) {
         <p>No stock passed the companion's quality bar in the latest scan. That happens, and it is a useful answer: forcing a list on a day without good setups would only add noise.</p>
         <p class="muted">The next scan runs after the next US market close. Meanwhile you can browse every signal yourself.</p>
         <p><a class="btn" href="#/scanner">Open the scanner</a> <a class="btn ghost" href="#/signals">Do the signals work?</a></p></section>`}
+
+  <section class="card" aria-labelledby="cmp-h-score" id="cmp-score">
+    <div class="card-head"><h2 id="cmp-h-score">Scoreboard: how recent briefings did</h2><span class="muted small">Last 20 trading days, rebuilt by the same rules</span></div>
+    ${scoreHtml(comp)}
+  </section>
 
   <section class="card" aria-labelledby="cmp-h-track" id="cmp-track">
     <div class="card-head"><h2 id="cmp-h-track">How the companion's picks did in the past</h2><span class="muted small">An honest replay, not a promise</span></div>
@@ -181,7 +249,7 @@ export async function render(el, { core, isCurrent }) {
 
   <section class="card callout cmp-disclaimer" aria-labelledby="cmp-h-disc" id="cmp-disclaimer">
     <h2 id="cmp-h-disc">Please read this</h2>
-    <p>Everything on this page is an idea to research, not a recommendation to buy or sell. The companion only reads price charts. It knows nothing about a company's earnings, debt, news, or your own situation.</p>
+    <p>Everything on this page is an idea to research, not a recommendation to buy or sell. The companion only reads price charts${comp.earnings_checked ? ' and the dates of upcoming earnings reports' : ''}. It knows nothing about how good a company's earnings are, its debt, its news, or your own situation.</p>
     <p>Past patterns do not guarantee anything. A setup that worked before can fail the next time, and the track record above shows how often that happens. Before putting money into any stock, read about the company, decide how much you can afford to lose, and spread your money over several holdings.</p>
   </section>`;
 
